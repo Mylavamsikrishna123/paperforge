@@ -1,0 +1,31 @@
+# PaperForge
+
+**A local-first academic writing studio: edit LaTeX on the left, view the compiled PDF on the right, and export `.docx` through Pandoc.**
+
+Built with plain files in a local folder + Git, a React/CodeMirror 6 editor, a tiny local Node/TypeScript server running [Tectonic](https://tectonic-typesetting.github.io/) and [Pandoc](https://pandoc.org/), and Docker for reproducible one-command setup.
+
+## Goals
+
+- Write LaTeX in a clean CodeMirror 6 editor with auto-compile on save and inline compile errors.
+- Preview the real compiled PDF side-by-side via Tectonic.
+- Open and save plain `.tex` / `.bib` / asset files directly in a local project folder (Git-friendly).
+- Export `.docx` cleanly via Pandoc, backed by a regression suite of 5 real academic papers.
+- Ship a single `docker compose up` setup alongside native local development.
+
+See [docs/spec.md](docs/spec.md) for the complete scope, API contract, and non-goals, and [CONTEXT.md](CONTEXT.md) for architecture decisions.
+
+## Stack
+
+- **Frontend:** React + Vite + TypeScript + CodeMirror 6 (LaTeX mode)
+- **Local Server:** Node + TypeScript invoking `tectonic` (PDF) and `pandoc` (`.docx`)
+- **Storage:** Plain files in a local project folder + Git
+- **Packaging:** Docker (`docker compose up`)
+
+## Roadmap
+
+- **Week 1 (Skeleton):** Repo, spec, editor pane, compile button, PDF preview, auto-compile on save with inline errors, local folder open/save.
+- **Week 2 (Differentiator):** Pandoc `.docx` export, 5-paper regression suite, IEEE / Springer / Thesis template picker, [docs/known-conversion-limits.md](docs/known-conversion-limits.md), demo GIF.
+
+## License
+
+[MIT](LICENSE)
