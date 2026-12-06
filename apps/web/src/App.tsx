@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  applyTemplate,
   compileProject,
+  exportDocx,
   fetchHealth,
+  fetchTemplates,
   listFiles,
   openProjectFolder,
   readFile,
   saveFile,
   type CompileDiagnostic,
   type HealthResponse,
+  type TemplateInfo,
 } from "./api";
 import { LatexEditor } from "./components/LatexEditor";
 
@@ -26,6 +30,10 @@ export function App() {
   const [missingBinary, setMissingBinary] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [overwriteTemplate, setOverwriteTemplate] = useState(true);
+  const [exporting, setExporting] = useState(false);
 
   const dirty = content !== savedContent;
 
@@ -96,9 +104,10 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [h, listing] = await Promise.all([fetchHealth(), listFiles()]);
+        const [h, listing, tpls] = await Promise.all([fetchHealth(), listFiles(), fetchTemplates()]);
         if (!active) return;
         setHealth(h);
+        setTemplates(tpls);
         setProjectRoot(listing.projectRoot);
         setFolderInput(listing.projectRoot);
         setFiles(listing.files);
@@ -143,6 +152,56 @@ export function App() {
     }
   };
 
+  const handleApplyTemplate = async (templateId: string) => {
+    try {
+      const res = await applyTemplate(templateId, overwriteTemplate);
+      setFiles(res.files);
+      setTemplateModalOpen(false);
+      revokePdf(null);
+      setDiagnostics([]);
+      const first = res.files.find((f) => f === "main.tex") || res.files[0];
+      if (first) {
+        await loadFileIntoEditor(first);
+      }
+      setStatusMsg(`Applied template '${templateId}' (${res.written.length} written, ${res.skipped.length} kept)`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to apply template");
+    }
+  };
+
+  const handleExportDocx = async () => {
+    const targetEntry =
+      (activeFile.endsWith(".tex") ? activeFile : files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex"))) ||
+      "main.tex";
+    setExporting(true);
+    try {
+      if (dirty && activeFile) {
+        const saved = await saveFile(activeFile, content);
+        setSavedContent(content);
+        setFiles(saved.files);
+      }
+      setStatusMsg(`Exporting ${targetEntry} to Word (.docx)...`);
+      const res = await exportDocx(targetEntry);
+      if (res.ok) {
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setMissingBinary(null);
+        setStatusMsg(`Exported ${res.filename} in ${res.durationMs} ms`);
+      } else {
+        if (res.missingBinary) setMissingBinary(res.missingBinary);
+        setStatusMsg(res.missingBinary ? `Missing binary: ${res.missingBinary}` : res.error);
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "DOCX export failed");
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -158,8 +217,23 @@ export function App() {
           <span className={`pill ${health?.tectonic.available ? "pill-ok" : "pill-warn"}`}>
             {health?.tectonic.available ? "Tectonic Ready" : "Tectonic Missing"}
           </span>
+          <span className={`pill ${health?.pandoc.available ? "pill-ok" : "pill-warn"}`}>
+            {health?.pandoc.available ? "Pandoc Ready" : "Pandoc Missing"}
+          </span>
           <button type="button" className="btn btn-secondary" onClick={() => setFolderModalOpen(true)}>
             Open Folder
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => setTemplateModalOpen(true)}>
+            Templates
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportDocx}
+            disabled={exporting || !activeFile}
+            title="Convert LaTeX to Word (.docx) via Pandoc"
+          >
+            {exporting ? "Exporting..." : "Export .docx"}
           </button>
           <button
             type="button"
@@ -237,10 +311,10 @@ export function App() {
               <div className="preview-placeholder">
                 {missingBinary ? (
                   <div className="notice-box">
-                    <h3>Tectonic Not Installed Locally</h3>
+                    <h3>{missingBinary === "pandoc" ? "Pandoc Not Installed Locally" : "Tectonic Not Installed Locally"}</h3>
                     <p>
-                      Install <code>tectonic</code> on your system PATH or run PaperForge via Docker to compile PDFs
-                      directly from your workspace.
+                      Install <code>{missingBinary}</code> on your system PATH or run PaperForge with Docker (
+                      <code>docker compose up</code>).
                     </p>
                   </div>
                 ) : diagnostics.length > 0 ? (
@@ -295,6 +369,41 @@ export function App() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {templateModalOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Choose starter template">
+          <div className="modal-card">
+            <h3>Apply Starter Template</h3>
+            <p className="muted">Populate the active project folder with a clean starter manuscript:</p>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={overwriteTemplate}
+                onChange={(e) => setOverwriteTemplate(e.target.checked)}
+              />
+              <span>Overwrite existing template files (`main.tex`, `references.bib`)</span>
+            </label>
+            <div className="template-list">
+              {templates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="template-item"
+                  onClick={() => handleApplyTemplate(tpl.id)}
+                >
+                  <strong>{tpl.name}</strong>
+                  <span className="muted">{tpl.description}</span>
+                </button>
+              ))}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn btn-secondary" onClick={() => setTemplateModalOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

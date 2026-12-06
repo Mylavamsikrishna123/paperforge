@@ -21,21 +21,33 @@ See [docs/spec.md](docs/spec.md) for the complete scope, API contract, and non-g
 - **Storage:** Plain files in a local project folder + Git
 - **Packaging:** Docker (`docker compose up`)
 
+## Quick Start (Docker — Recommended)
+
+Runs PaperForge with **Tectonic** and **Pandoc** preinstalled, mounting `./workspace` as your local project folder:
+
+```bash
+docker compose up --build
+```
+
+Open `http://127.0.0.1:4311` in your browser.
+
 ## Quick Start (Local Dev)
 
-Requires **Node.js 22+ / 24+** (`tectonic` optional until compiling PDFs locally).
+Requires **Node.js 22+ / 24+** (`tectonic` and `pandoc` on `PATH` when compiling/exporting natively):
 
 ```bash
 npm install
 npm run dev      # starts local server (127.0.0.1:4311) + Vite UI (127.0.0.1:5173)
 ```
 
-Run tests and production build:
+Run tests (including the 5-paper regression suite under `fixtures/papers/`) and production build:
 
 ```bash
 npm test
 npm run build
 ```
+
+See [docs/known-conversion-limits.md](docs/known-conversion-limits.md) for documented LaTeX -> `.docx` conversion boundaries.
 
 ## Roadmap
 

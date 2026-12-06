@@ -1,8 +1,9 @@
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { compileLatexProject, probeBinary } from "./compiler.ts";
+import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
+import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
@@ -127,18 +128,22 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 export interface PaperForgeServerOptions {
   projectRoot: string;
   staticDir?: string;
+  templatesDir?: string;
   tectonicBin?: string;
   tectonicPrefixArgs?: string[];
   pandocBin?: string;
+  pandocPrefixArgs?: string[];
 }
 
 export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
   const state = {
     projectRoot: path.resolve(options.projectRoot),
   };
+  const templatesDir = options.templatesDir ? path.resolve(options.templatesDir) : undefined;
   const tectonicBin = options.tectonicBin || "tectonic";
   const tectonicPrefixArgs = options.tectonicPrefixArgs || [];
   const pandocBin = options.pandocBin || "pandoc";
+  const pandocPrefixArgs = options.pandocPrefixArgs || [];
 
   return http.createServer(async (req, res) => {
     const method = (req.method || "GET").toUpperCase();
@@ -249,14 +254,62 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
+        if (method === "GET" && pathname === "/api/templates") {
+          sendJson(res, 200, { templates: TEMPLATE_CATALOG });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/templates/apply") {
+          if (!templatesDir) {
+            sendJson(res, 500, { error: "Templates directory is not configured." });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const templateId = String(body.templateId || "").trim();
+          const overwrite = Boolean(body.overwrite);
+          const outcome = await applyStarterTemplate({
+            templatesDir,
+            projectRoot: state.projectRoot,
+            templateId,
+            overwrite,
+          });
+          const files = await listProjectFiles(state.projectRoot);
+          sendJson(res, 200, { ok: true, ...outcome, files });
+          return;
+        }
+
         if (method === "POST" && pathname === "/api/export-docx") {
-          const pandocStatus = await probeBinary(pandocBin);
-          sendJson(res, pandocStatus.available ? 501 : 503, {
+          const body = await readJsonBody(req);
+          const files = await listProjectFiles(state.projectRoot);
+          const defaultEntry = files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
+          const entry = String(body.entry || defaultEntry);
+
+          const result = await exportDocxProject({
+            projectRoot: state.projectRoot,
+            entryFile: entry,
+            pandocBin,
+            pandocPrefixArgs,
+          });
+
+          if (result.ok && result.docx) {
+            const filename = result.filename || "paper.docx";
+            res.writeHead(200, {
+              "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+              "Content-Length": String(result.docx.length),
+              "Content-Disposition": `attachment; filename="${filename}"`,
+              "X-Export-Duration-Ms": String(result.durationMs),
+              "Cache-Control": "no-store",
+            });
+            res.end(result.docx);
+            return;
+          }
+
+          const status = result.missingBinary ? 503 : 422;
+          sendJson(res, status, {
             ok: false,
-            missingBinary: pandocStatus.available ? null : "pandoc",
-            error: pandocStatus.available
-              ? "DOCX export endpoint is scheduled for Week 2."
-              : "Pandoc is not installed or not on PATH.",
+            missingBinary: result.missingBinary || null,
+            durationMs: result.durationMs,
+            error: result.log || "DOCX conversion failed.",
           });
           return;
         }

@@ -1,0 +1,14 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\title{Variational Bounds and Matrix Updates}
+\author{Jane Doe}
+\begin{document}
+\maketitle
+\begin{abstract}We study convergence rates of matrix preconditioning.\end{abstract}
+\section{Objective}
+Consider the regularized objective:
+\begin{align}
+  \mathcal{J}(\theta) &= \frac{1}{N} \sum_{i=1}^{N} \ell(f_\theta(x_i), y_i) + \lambda \|\theta\|_2^2 \\
+  \theta_{t+1} &= \theta_t - \eta \mathbf{H}_t^{-1} \nabla \mathcal{J}(\theta_t)
+\end{align}
+\end{document}

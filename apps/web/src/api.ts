@@ -97,3 +97,59 @@ export async function compileProject(entry: string): Promise<CompileOutcome> {
     log: String(data.log || data.error || "Compilation failed"),
   };
 }
+
+export interface TemplateInfo {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export async function fetchTemplates(): Promise<TemplateInfo[]> {
+  const res = await fetch("/api/templates");
+  if (!res.ok) throw new Error(`Failed to load templates (${res.status})`);
+  const data = await res.json();
+  return Array.isArray(data.templates) ? data.templates : [];
+}
+
+export async function applyTemplate(
+  templateId: string,
+  overwrite: boolean
+): Promise<{ written: string[]; skipped: string[]; files: string[] }> {
+  const res = await fetch("/api/templates/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ templateId, overwrite }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to apply template ${templateId}`);
+  return data;
+}
+
+export type DocxOutcome =
+  | { ok: true; blob: Blob; filename: string; durationMs: number }
+  | { ok: false; missingBinary: string | null; error: string };
+
+export async function exportDocx(entry: string): Promise<DocxOutcome> {
+  const res = await fetch("/api/export-docx", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ entry }),
+  });
+  if (res.ok) {
+    const blob = await res.blob();
+    const disp = res.headers.get("Content-Disposition") || "";
+    const fnMatch = /filename="([^"]+)"/.exec(disp);
+    return {
+      ok: true,
+      blob,
+      filename: fnMatch?.[1] || "paper.docx",
+      durationMs: Number(res.headers.get("X-Export-Duration-Ms") || 0),
+    };
+  }
+  const data = await res.json().catch(() => ({}));
+  return {
+    ok: false,
+    missingBinary: data.missingBinary || null,
+    error: String(data.error || "DOCX export failed"),
+  };
+}

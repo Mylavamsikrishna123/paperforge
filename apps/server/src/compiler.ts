@@ -180,3 +180,107 @@ export async function compileLatexProject(options: {
     await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
   }
 }
+
+export interface DocxExportResult {
+  ok: boolean;
+  missingBinary?: string;
+  durationMs: number;
+  docx?: Buffer;
+  filename?: string;
+  log: string;
+}
+
+async function resolveBibliographyPath(projectRoot: string, entryTex: string): Promise<string | null> {
+  const bibMatch = /\\bibliography\{([^}]+)\}/.exec(entryTex);
+  if (bibMatch) {
+    const rawName = bibMatch[1].split(",")[0]?.trim();
+    if (rawName) {
+      const candidateName = rawName.endsWith(".bib") ? rawName : `${rawName}.bib`;
+      try {
+        const absBib = await safeResolveInside(projectRoot, candidateName);
+        await fs.access(absBib);
+        return absBib;
+      } catch {
+        // Fall through to workspace scan
+      }
+    }
+  }
+  try {
+    const entries = await fs.readdir(projectRoot, { withFileTypes: true });
+    const firstBib = entries.find((e) => e.isFile() && e.name.toLowerCase().endsWith(".bib"));
+    if (firstBib) {
+      return await safeResolveInside(projectRoot, firstBib.name);
+    }
+  } catch {
+    // Ignore missing bibliography
+  }
+  return null;
+}
+
+export async function exportDocxProject(options: {
+  projectRoot: string;
+  entryFile: string;
+  pandocBin?: string;
+  pandocPrefixArgs?: string[];
+  timeoutMs?: number;
+}): Promise<DocxExportResult> {
+  const started = Date.now();
+  const bin = options.pandocBin || "pandoc";
+  const prefixArgs = options.pandocPrefixArgs || [];
+  const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
+  const entryText = await fs.readFile(absEntry, "utf8");
+  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-docx-"));
+  const stem = path.basename(absEntry, path.extname(absEntry));
+  const outDocx = path.join(outDir, `${stem}.docx`);
+
+  try {
+    const args = [
+      ...prefixArgs,
+      absEntry,
+      "-f",
+      "latex",
+      "-t",
+      "docx",
+      `--resource-path=${options.projectRoot}`,
+      "-o",
+      outDocx,
+    ];
+    const absBib = await resolveBibliographyPath(options.projectRoot, entryText);
+    if (absBib) {
+      args.push("--citeproc", `--bibliography=${absBib}`);
+    }
+
+    const { stdout, stderr } = await execFileAsync(bin, args, {
+      cwd: options.projectRoot,
+      timeout: options.timeoutMs ?? 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
+    const docx = await fs.readFile(outDocx);
+    return {
+      ok: true,
+      durationMs: Date.now() - started,
+      docx,
+      filename: `${stem}.docx`,
+      log: [stdout, stderr].filter(Boolean).join("\n"),
+    };
+  } catch (err) {
+    const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    const durationMs = Date.now() - started;
+    if (nodeErr.code === "ENOENT") {
+      return {
+        ok: false,
+        missingBinary: "pandoc",
+        durationMs,
+        log: `Pandoc binary '${bin}' was not found on PATH. Install pandoc or run PaperForge via Docker.`,
+      };
+    }
+    return {
+      ok: false,
+      durationMs,
+      log: [nodeErr.stderr, nodeErr.stdout, nodeErr.message].filter(Boolean).join("\n"),
+    };
+  } finally {
+    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
+  }
+}

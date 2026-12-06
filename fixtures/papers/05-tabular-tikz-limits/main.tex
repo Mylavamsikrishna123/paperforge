@@ -1,0 +1,24 @@
+\documentclass[11pt]{article}
+\usepackage{booktabs,tikz}
+\title{Tables and TikZ Conversion Boundary Case}
+\author{Test Author}
+\begin{document}
+\maketitle
+\begin{table}[htbp]
+\caption{Latency Benchmark}
+\begin{tabular}{lcc}
+\toprule
+Engine & Compile (ms) & Notes \\
+\midrule
+Tectonic & 420 & Native PDF \\
+Pandoc & 180 & Word DOCX \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{figure}[htbp]
+\begin{tikzpicture}
+\draw (0,0) rectangle (2,1);
+\end{tikzpicture}
+\caption{Vector diagram that requires rasterization before Word embedding.}
+\end{figure}
+\end{document}

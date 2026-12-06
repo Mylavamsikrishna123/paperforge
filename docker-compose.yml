@@ -1,0 +1,11 @@
+services:
+  paperforge:
+    build: .
+    ports:
+      - "127.0.0.1:4311:4311"
+    volumes:
+      - ./workspace:/workspace
+    environment:
+      - HOST=0.0.0.0
+      - PORT=4311
+      - WORKSPACE_DIR=/workspace

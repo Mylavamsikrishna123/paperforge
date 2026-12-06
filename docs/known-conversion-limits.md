@@ -1,10 +1,11 @@
 # Known LaTeX -> `.docx` Conversion Limits
 
-Because PaperForge delegates `.docx` conversion to **Pandoc**, academic manuscripts may encounter the following expected limitations:
+PaperForge delegates `.docx` conversion to **Pandoc** (`pandoc -f latex -t docx --citeproc`) rather than re-implementing a partial Word writer. Based on the 5 regression papers in [fixtures/papers/](../fixtures/papers/), expect the following boundaries:
 
-1. **Custom Macros & Class Files:** Complex custom `\newcommand` / `\def` definitions or journal-specific `.cls` styling (e.g., `IEEEtran`, `llncs`) do not translate one-to-one into Word styles. Standard semantic LaTeX (`\section`, `\cite`, `\ref`, `\begin{equation}`, `tabular`) converts cleanly.
-2. **TikZ / Vector Diagrams:** Embedded `\begin{tikzpicture}` figures are not rasterized automatically inside Word unless pre-rendered to `.png`/`.svg` images first.
-3. **Multi-Column & Floating Layout:** Fine-grained LaTeX float placement (`[htbp]`), `figure*` two-column spans, and custom page geometry are approximated in linear Word flow.
-4. **Cross-References & Numbering:** Pandoc converts standard `\cite` cleanly with `--citeproc`, whereas custom cross-reference packages (`cleveref`, custom counters) may need manual Word field checks before final journal submission.
-
-*(This document will be expanded with real findings from the 5-paper regression suite in Week 2.)*
+| Feature | Fixture Case | Observed `.docx` Behavior | Recommended Workaround |
+|---|---|---|---|
+| **IEEEtran / LLNCS Class Macros** | `01-ieee-systems`, `03-springer-lncs` | `\IEEEauthorblockN`, `\IEEEauthorblockA`, `\IEEEkeywords`, and `\institute` may flatten into plain paragraphs or omit multi-column grid styling. | Keep Pandoc `.docx` for collaborator prose review; rely on Tectonic PDF for final publisher layout. |
+| **Aligned Equations & AMS Math** | `02-ml-math` | Standard equations (`\begin{equation}`, `\begin{align}`) convert to native Word OMML (`<m:oMath>`), though custom user `\newcommand` operators can remain unexpanded. | Expand or avoid non-standard math macros in source `.tex`. |
+| **Split Chapter Files (`\input`)** | `04-thesis-chapters` | Pandoc resolves relative `\input` paths only when executed with the project root as `cwd` and `--resource-path`. | Always compile/export from the project root directory. |
+| **Booktabs Tables** | `05-tabular-tikz-limits` | Column widths and `\toprule`/`\midrule`/`\bottomrule` spacing map to standard Word tables without exact LaTeX column spec ratios (`p{3cm}`). | Adjust final table widths inside Word if submitting `.docx` directly. |
+| **Inline TikZ / PSTricks Graphics** | `05-tabular-tikz-limits` | Raw `\begin{tikzpicture}` blocks cannot be rasterized directly by Pandoc into `.docx` images and are dropped or rendered as raw text. | Pre-compile TikZ diagrams to `.png` or `.svg` via Tectonic/`dvisvgm` and include via `\includegraphics{}`. |
