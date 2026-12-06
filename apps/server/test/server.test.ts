@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseTexDiagnostics } from "../src/compiler.ts";
+import { compileLatexProject, parseTexDiagnostics } from "../src/compiler.ts";
 import { PathSecurityError, safeResolveInside } from "../src/security.ts";
 import { createPaperForgeServer, ensureStarterProject } from "../src/server.ts";
 
@@ -193,6 +193,32 @@ test("compile endpoint returns PDF on success and structured diagnostics on fail
       assert.equal(errBody.diagnostics[0].file, "broken.tex");
       assert.equal(errBody.diagnostics[0].line, 1);
     });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("compileLatexProject cancels cleanly via AbortSignal", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-abort-"));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-abort-bin-"));
+  const slowScript = path.join(binDir, "slow-tectonic.mjs");
+  try {
+    await ensureStarterProject(ws);
+    await fs.writeFile(slowScript, "setTimeout(() => {}, 10_000);\n", "utf8");
+
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 80);
+
+    const res = await compileLatexProject({
+      projectRoot: ws,
+      entryFile: "main.tex",
+      tectonicBin: process.execPath,
+      tectonicPrefixArgs: [slowScript],
+      signal: ac.signal,
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.aborted, true);
   } finally {
     await fs.rm(ws, { recursive: true, force: true });
     await fs.rm(binDir, { recursive: true, force: true });

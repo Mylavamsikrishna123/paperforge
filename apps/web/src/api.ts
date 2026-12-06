@@ -22,6 +22,7 @@ export type CompileOutcome =
   | { ok: true; pdfBlob: Blob; durationMs: number }
   | {
       ok: false;
+      aborted?: boolean;
       missingBinary: string | null;
       durationMs: number;
       diagnostics: CompileDiagnostic[];
@@ -75,12 +76,21 @@ export async function openProjectFolder(dirPath: string): Promise<{ projectRoot:
   return res.json();
 }
 
-export async function compileProject(entry: string): Promise<CompileOutcome> {
-  const res = await fetch("/api/compile", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entry }),
-  });
+export async function compileProject(entry: string, signal?: AbortSignal): Promise<CompileOutcome> {
+  let res: Response;
+  try {
+    res = await fetch("/api/compile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({ entry }),
+    });
+  } catch (err) {
+    if ((err as Error)?.name === "AbortError") {
+      return { ok: false, aborted: true, missingBinary: null, durationMs: 0, diagnostics: [], log: "" };
+    }
+    throw err;
+  }
 
   if (res.ok) {
     const pdfBlob = await res.blob();

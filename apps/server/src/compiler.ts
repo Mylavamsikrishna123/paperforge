@@ -81,6 +81,7 @@ export interface CompileDiagnostic {
 
 export interface CompileResult {
   ok: boolean;
+  aborted?: boolean;
   missingBinary?: string;
   durationMs: number;
   pdf?: Buffer;
@@ -176,6 +177,7 @@ export async function compileLatexProject(options: {
   tectonicBin?: string;
   tectonicPrefixArgs?: string[];
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<CompileResult> {
   const started = Date.now();
   const bin = await resolveExecutable("tectonic", options.tectonicBin);
@@ -191,6 +193,7 @@ export async function compileLatexProject(options: {
         cwd: options.projectRoot,
         timeout: options.timeoutMs ?? 90_000,
         maxBuffer: 4 * 1024 * 1024,
+        signal: options.signal,
         windowsHide: true,
       }
     );
@@ -210,6 +213,16 @@ export async function compileLatexProject(options: {
   } catch (err) {
     const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
     const durationMs = Date.now() - started;
+
+    if (nodeErr.name === "AbortError" || nodeErr.code === "ABORT_ERR" || options.signal?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        durationMs,
+        log: "Compile canceled.",
+        diagnostics: [],
+      };
+    }
 
     if (nodeErr.code === "ENOENT") {
       return {

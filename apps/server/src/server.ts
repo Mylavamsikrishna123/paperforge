@@ -225,12 +225,31 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           const defaultEntry = files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
           const entry = String(body.entry || defaultEntry);
 
-          const result = await compileLatexProject({
-            projectRoot: state.projectRoot,
-            entryFile: entry,
-            tectonicBin,
-            tectonicPrefixArgs,
-          });
+          const ac = new AbortController();
+          const onClose = () => {
+            if (!res.writableEnded) ac.abort();
+          };
+          res.on("close", onClose);
+
+          let result;
+          try {
+            result = await compileLatexProject({
+              projectRoot: state.projectRoot,
+              entryFile: entry,
+              tectonicBin,
+              tectonicPrefixArgs,
+              signal: ac.signal,
+            });
+          } finally {
+            res.off("close", onClose);
+          }
+
+          if (result.aborted || res.writableEnded) {
+            if (!res.writableEnded) {
+              sendJson(res, 499, { ok: false, aborted: true, diagnostics: [] });
+            }
+            return;
+          }
 
           if (result.ok && result.pdf) {
             res.writeHead(200, {

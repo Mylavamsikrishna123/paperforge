@@ -34,4 +34,5 @@ PaperForge is a narrow, local-first academic writing tool:
 
 - **Weeks 1 & 2:** Core Node/TS server + CodeMirror 6 + PDF preview, IEEE/Springer/Thesis templates, Pandoc `.docx` export, 5-paper regression suite, Docker setup.
 - **Week 3 Mon (Error Panel):** Added clickable diagnostics drawer in [App.tsx](apps/web/src/App.tsx) with severity sorting, deduplication, raw log toggle, and cursor/scroll jump-to-line in [LatexEditor.tsx](apps/web/src/components/LatexEditor.tsx) while keeping the last compiled PDF visible on compile failures.
-- **Next:** Week 3 Tue — Debounced auto-compile (`1.5s`), aborting in-flight compiles, and compile status indicator (`compiling` / `ok` / `error`).
+- **Week 3 Tue (Auto-Compile):** Added `1.5s` debounced auto-compile on typing, `AbortController` / `execFile` `AbortSignal` cancellation for in-flight compiles, status indicator (`idle` / `compiling` / `ok` / `error`), and last-good-PDF preservation on compile failures.
+- **Next:** Week 3 Wed — Multi-file projects (create, rename, delete files, main `.tex` detection, `\input`/`\include`/`\bibliography` handling).

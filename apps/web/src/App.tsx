@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   applyTemplate,
   compileProject,
@@ -37,6 +37,13 @@ export function App() {
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [overwriteTemplate, setOverwriteTemplate] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [autoCompile, setAutoCompile] = useState(true);
+  const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
+  const autoTimerRef = useRef<number | null>(null);
+  const compileAbortRef = useRef<AbortController | null>(null);
+  const compileSeqRef = useRef(0);
+  const latestContentRef = useRef(content);
+  latestContentRef.current = content;
 
   const dirty = content !== savedContent;
 
@@ -60,10 +67,23 @@ export function App() {
         entryOverride ||
         (activeFile.endsWith(".tex") ? activeFile : files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex");
 
+      if (autoTimerRef.current !== null) {
+        window.clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+      compileAbortRef.current?.abort();
+      const controller = new AbortController();
+      compileAbortRef.current = controller;
+      const seq = ++compileSeqRef.current;
+
       setCompiling(true);
+      setCompileState("compiling");
       setStatusMsg(`Compiling ${targetEntry}...`);
       try {
-        const res = await compileProject(targetEntry);
+        const res = await compileProject(targetEntry, controller.signal);
+        if (seq !== compileSeqRef.current) return;
+        if (!res.ok && res.aborted) return;
+
         if (res.ok) {
           const url = URL.createObjectURL(res.pdfBlob);
           revokePdf(url);
@@ -71,12 +91,14 @@ export function App() {
           setShowErrorPanel(false);
           setCompileLog("");
           setMissingBinary(null);
+          setCompileState("ok");
           setStatusMsg(`Compiled ${targetEntry} in ${res.durationMs} ms`);
         } else {
           setDiagnostics(res.diagnostics);
           setShowErrorPanel(true);
           setCompileLog(res.log);
           setMissingBinary(res.missingBinary);
+          setCompileState("error");
           setStatusMsg(
             res.missingBinary
               ? `Compiler missing: ${res.missingBinary}`
@@ -84,9 +106,13 @@ export function App() {
           );
         }
       } catch (err) {
+        if (seq !== compileSeqRef.current) return;
+        setCompileState("error");
         setStatusMsg(err instanceof Error ? err.message : "Compile request failed");
       } finally {
-        setCompiling(false);
+        if (seq === compileSeqRef.current) {
+          setCompiling(false);
+        }
       }
     },
     [activeFile, files, revokePdf]
@@ -94,16 +120,45 @@ export function App() {
 
   const handleSaveAndCompile = useCallback(async () => {
     if (!activeFile) return;
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    const textToSave = latestContentRef.current;
     try {
       setStatusMsg(`Saving ${activeFile}...`);
-      const saved = await saveFile(activeFile, content);
-      setSavedContent(content);
+      const saved = await saveFile(activeFile, textToSave);
+      setSavedContent(textToSave);
       setFiles(saved.files);
       await runCompile();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Save failed");
     }
-  }, [activeFile, content, runCompile]);
+  }, [activeFile, runCompile]);
+
+  // Debounce ~1.5s after typing stops and cancel any in-flight compile before re-compiling
+  useEffect(() => {
+    if (!autoCompile || !activeFile || !dirty) return;
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+    }
+    autoTimerRef.current = window.setTimeout(() => {
+      autoTimerRef.current = null;
+      void handleSaveAndCompile();
+    }, 1500);
+    return () => {
+      if (autoTimerRef.current !== null) {
+        window.clearTimeout(autoTimerRef.current);
+        autoTimerRef.current = null;
+      }
+    };
+  }, [autoCompile, activeFile, content, dirty, handleSaveAndCompile]);
+
+  useEffect(() => {
+    return () => {
+      compileAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -129,31 +184,33 @@ export function App() {
         if (active) setStatusMsg(err instanceof Error ? err.message : "Failed to initialize");
       }
     })();
-    const errorCount = diagnostics.filter((d) => d.severity === "error").length;
-
-  const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
-    const matchedFile =
-      files.find((f) => f === diag.file || f.endsWith(`/${diag.file}`) || diag.file.endsWith(f)) || activeFile;
-    if (matchedFile && matchedFile !== activeFile) {
-      await loadFileIntoEditor(matchedFile);
-    }
-    setJumpTarget({ file: matchedFile || diag.file, line: diag.line, seq: Date.now() });
-  };
-
-  return () => {
+    return () => {
       active = false;
     };
   }, [loadFileIntoEditor]);
+
+  const resetCompileState = useCallback(() => {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    compileAbortRef.current?.abort();
+    compileSeqRef.current++;
+    revokePdf(null);
+    setDiagnostics([]);
+    setCompileLog("");
+    setShowErrorPanel(false);
+    setCompileState("idle");
+  }, [revokePdf]);
 
   const handleOpenFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       const res = await openProjectFolder(folderInput);
+      resetCompileState();
       setProjectRoot(res.projectRoot);
       setFiles(res.files);
       setFolderModalOpen(false);
-      revokePdf(null);
-      setDiagnostics([]);
       const first = res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first);
@@ -171,10 +228,9 @@ export function App() {
   const handleApplyTemplate = async (templateId: string) => {
     try {
       const res = await applyTemplate(templateId, overwriteTemplate);
+      resetCompileState();
       setFiles(res.files);
       setTemplateModalOpen(false);
-      revokePdf(null);
-      setDiagnostics([]);
       const first = res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first);
@@ -241,6 +297,34 @@ export function App() {
         </div>
 
         <div className="toolbar-actions">
+          <span
+            className={`pill ${
+              compileState === "ok"
+                ? "pill-ok"
+                : compileState === "error"
+                  ? "pill-err"
+                  : compileState === "compiling"
+                    ? "pill-warn"
+                    : "pill-neutral"
+            }`}
+            aria-label={`Compile status: ${compileState}`}
+          >
+            {compileState === "compiling"
+              ? "Compiling..."
+              : compileState === "ok"
+                ? "PDF OK"
+                : compileState === "error"
+                  ? "Error"
+                  : "Idle"}
+          </span>
+          <label className="auto-toggle" title="Auto-compile 1.5s after typing stops">
+            <input
+              type="checkbox"
+              checked={autoCompile}
+              onChange={(e) => setAutoCompile(e.target.checked)}
+            />
+            <span>Auto</span>
+          </label>
           <span className={`pill ${health?.tectonic.available ? "pill-ok" : "pill-warn"}`}>
             {health?.tectonic.available ? "Tectonic Ready" : "Tectonic Missing"}
           </span>
@@ -384,7 +468,10 @@ export function App() {
 
         <section className="pane pane-right" aria-label="Compiled PDF preview">
           <div className="pane-header">
-            <span className="pane-title">Compiled PDF Preview</span>
+            <span className="pane-title">
+              Compiled PDF Preview
+              {pdfUrl && compileState === "error" ? " (last good build)" : ""}
+            </span>
             {pdfUrl && (
               <a className="btn-link" href={pdfUrl} download="paper.pdf">
                 Download PDF
