@@ -120,7 +120,7 @@ test("5-paper regression suite converts via Pandoc (or verifies exact CLI contra
       await withServer(
         {
           projectRoot: paperDir,
-          pandocBin: realPandoc.available ? "pandoc" : process.execPath,
+          pandocBin: realPandoc.available ? (realPandoc.path || "pandoc") : process.execPath,
           pandocPrefixArgs: realPandoc.available ? [] : [shimScript],
           templatesDir: TEMPLATES_DIR,
         },

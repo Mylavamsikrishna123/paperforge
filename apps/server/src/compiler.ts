@@ -10,8 +10,67 @@ const execFileAsync = promisify(execFile);
 export interface BinaryStatus {
   available: boolean;
   version: string | null;
+  path?: string;
 }
 
+const WINDOWS_FALLBACKS: Record<string, string[]> = {
+  tectonic: [
+    path.join(process.env.LOCALAPPDATA || "", "PaperForge", "bin", "tectonic.exe"),
+    path.join(process.env.USERPROFILE || "", ".cargo", "bin", "tectonic.exe"),
+  ],
+  pandoc: [
+    path.join(process.env.LOCALAPPDATA || "", "Pandoc", "pandoc.exe"),
+    "C:\\Program Files\\Pandoc\\pandoc.exe",
+    path.join(process.env.LOCALAPPDATA || "", "PaperForge", "bin", "pandoc.exe"),
+  ],
+};
+
+async function findFallbackBinary(name: string): Promise<string | null> {
+  if (process.platform !== "win32") return null;
+  const list = WINDOWS_FALLBACKS[name] || [];
+  for (const candidate of list) {
+    if (!candidate || candidate === ".exe") continue;
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // Continue scanning
+    }
+  }
+  return null;
+}
+
+async function resolveExecutable(defaultName: string, override?: string): Promise<string> {
+  if (override && override !== defaultName) return override;
+  try {
+    await execFileAsync(defaultName, ["--version"], { timeout: 4000, windowsHide: true });
+    return defaultName;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      const fb = await findFallbackBinary(defaultName);
+      if (fb) return fb;
+    }
+    return defaultName;
+  }
+}
+
+export async function probeBinary(command: string, override?: string): Promise<BinaryStatus> {
+  const bin = await resolveExecutable(command, override);
+  try {
+    const { stdout, stderr } = await execFileAsync(bin, ["--version"], {
+      timeout: 5000,
+      windowsHide: true,
+    });
+    const firstLine = (stdout || stderr).split(/\r?\n/)[0]?.trim() || "installed";
+    return { available: true, version: firstLine, path: bin };
+  } catch {
+    return { available: false, version: null };
+  }
+}
+
+/**
+ * Parse Tectonic / TeX CLI output into structured editor diagnostics.
+ */
 export interface CompileDiagnostic {
   file: string;
   line: number;
@@ -29,22 +88,6 @@ export interface CompileResult {
   diagnostics: CompileDiagnostic[];
 }
 
-export async function probeBinary(command: string): Promise<BinaryStatus> {
-  try {
-    const { stdout, stderr } = await execFileAsync(command, ["--version"], {
-      timeout: 5000,
-      windowsHide: true,
-    });
-    const firstLine = (stdout || stderr).split(/\r?\n/)[0]?.trim() || "installed";
-    return { available: true, version: firstLine };
-  } catch {
-    return { available: false, version: null };
-  }
-}
-
-/**
- * Parse Tectonic / TeX CLI output into structured editor diagnostics.
- */
 export function parseTexDiagnostics(logText: string, defaultFile: string): CompileDiagnostic[] {
   const diagnostics: CompileDiagnostic[] = [];
   const lines = logText.split(/\r?\n/);
@@ -107,7 +150,7 @@ export async function compileLatexProject(options: {
   timeoutMs?: number;
 }): Promise<CompileResult> {
   const started = Date.now();
-  const bin = options.tectonicBin || "tectonic";
+  const bin = await resolveExecutable("tectonic", options.tectonicBin);
   const prefixArgs = options.tectonicPrefixArgs || [];
   const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
   const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-tex-"));
@@ -118,7 +161,7 @@ export async function compileLatexProject(options: {
       [...prefixArgs, "--keep-logs", "--outdir", outDir, absEntry],
       {
         cwd: options.projectRoot,
-        timeout: options.timeoutMs ?? 30_000,
+        timeout: options.timeoutMs ?? 90_000,
         maxBuffer: 4 * 1024 * 1024,
         windowsHide: true,
       }
@@ -225,7 +268,7 @@ export async function exportDocxProject(options: {
   timeoutMs?: number;
 }): Promise<DocxExportResult> {
   const started = Date.now();
-  const bin = options.pandocBin || "pandoc";
+  const bin = await resolveExecutable("pandoc", options.pandocBin);
   const prefixArgs = options.pandocPrefixArgs || [];
   const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
   const entryText = await fs.readFile(absEntry, "utf8");

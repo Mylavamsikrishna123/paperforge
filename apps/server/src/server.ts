@@ -140,9 +140,9 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
     projectRoot: path.resolve(options.projectRoot),
   };
   const templatesDir = options.templatesDir ? path.resolve(options.templatesDir) : undefined;
-  const tectonicBin = options.tectonicBin || "tectonic";
+  const tectonicBin = options.tectonicBin;
   const tectonicPrefixArgs = options.tectonicPrefixArgs || [];
-  const pandocBin = options.pandocBin || "pandoc";
+  const pandocBin = options.pandocBin;
   const pandocPrefixArgs = options.pandocPrefixArgs || [];
 
   return http.createServer(async (req, res) => {
@@ -159,8 +159,8 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
         if (method === "GET" && pathname === "/api/health") {
           const [tectonic, pandoc] = await Promise.all([
-            probeBinary(tectonicBin),
-            probeBinary(pandocBin),
+            probeBinary("tectonic", tectonicBin),
+            probeBinary("pandoc", pandocBin),
           ]);
           sendJson(res, 200, {
             ok: true,
