@@ -86,6 +86,32 @@ async function listProjectFiles(rootDir: string, relDir = ""): Promise<string[]>
   return files.sort((a, b) => (a === "main.tex" ? -1 : b === "main.tex" ? 1 : a.localeCompare(b)));
 }
 
+export async function detectMainTex(rootDir: string, files: string[]): Promise<string | null> {
+  const texFiles = files.filter((f) => f.toLowerCase().endsWith(".tex"));
+  if (texFiles.length === 0) return null;
+
+  let bestFile = texFiles[0];
+  let bestScore = -1;
+  for (const rel of texFiles) {
+    let score = 0;
+    if (!rel.includes("/")) score += 1;
+    if (path.basename(rel).toLowerCase() === "main.tex") score += 1;
+    try {
+      const abs = await safeResolveInside(rootDir, rel);
+      const head = (await fs.readFile(abs, "utf8")).slice(0, 8192);
+      if (/\\documentclass\b/.test(head)) score += 4;
+      if (/\\begin\{document\}/.test(head)) score += 2;
+    } catch {
+      // Unreadable file keeps structural score
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestFile = rel;
+    }
+  }
+  return bestFile;
+}
+
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -173,7 +199,8 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
         if (method === "GET" && pathname === "/api/project/files") {
           const files = await listProjectFiles(state.projectRoot);
-          sendJson(res, 200, { projectRoot: state.projectRoot, files });
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { projectRoot: state.projectRoot, files, entryFile });
           return;
         }
 
@@ -196,7 +223,49 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           await fs.mkdir(path.dirname(absPath), { recursive: true });
           await fs.writeFile(absPath, body.content, "utf8");
           const files = await listProjectFiles(state.projectRoot);
-          sendJson(res, 200, { ok: true, path: relPath, files });
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, path: relPath, files, entryFile });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/project/file/rename") {
+          const body = await readJsonBody(req);
+          const oldPath = String(body.oldPath || "");
+          const newPath = String(body.newPath || "");
+          const absOld = await safeResolveInside(state.projectRoot, oldPath);
+          const absNew = await safeResolveInside(state.projectRoot, newPath);
+          await fs.access(absOld);
+          let targetExists = false;
+          try {
+            await fs.access(absNew);
+            targetExists = true;
+          } catch {
+            targetExists = false;
+          }
+          if (targetExists && absOld !== absNew) {
+            sendJson(res, 409, { error: `Target file already exists: ${newPath}` });
+            return;
+          }
+          await fs.mkdir(path.dirname(absNew), { recursive: true });
+          await fs.rename(absOld, absNew);
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, oldPath, newPath, files, entryFile });
+          return;
+        }
+
+        if (method === "DELETE" && pathname === "/api/project/file") {
+          const relPath = reqUrl.searchParams.get("path") || "";
+          const absPath = await safeResolveInside(state.projectRoot, relPath);
+          const st = await fs.stat(absPath);
+          if (!st.isFile()) {
+            sendJson(res, 400, { error: `Not a regular file: ${relPath}` });
+            return;
+          }
+          await fs.unlink(absPath);
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, path: relPath, files, entryFile });
           return;
         }
 
@@ -215,14 +284,15 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           }
           state.projectRoot = resolved;
           const files = await listProjectFiles(state.projectRoot);
-          sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files });
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files, entryFile });
           return;
         }
 
         if (method === "POST" && pathname === "/api/compile") {
           const body = await readJsonBody(req);
           const files = await listProjectFiles(state.projectRoot);
-          const defaultEntry = files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
+          const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
           const entry = String(body.entry || defaultEntry);
 
           const ac = new AbortController();
@@ -293,14 +363,15 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             overwrite,
           });
           const files = await listProjectFiles(state.projectRoot);
-          sendJson(res, 200, { ok: true, ...outcome, files });
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, ...outcome, files, entryFile });
           return;
         }
 
         if (method === "POST" && pathname === "/api/export-docx") {
           const body = await readJsonBody(req);
           const files = await listProjectFiles(state.projectRoot);
-          const defaultEntry = files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
+          const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
           const entry = String(body.entry || defaultEntry);
 
           const result = await exportDocxProject({

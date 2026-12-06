@@ -4,9 +4,9 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { compileLatexProject, parseTexDiagnostics } from "../src/compiler.ts";
+import { compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
 import { PathSecurityError, safeResolveInside } from "../src/security.ts";
-import { createPaperForgeServer, ensureStarterProject } from "../src/server.ts";
+import { createPaperForgeServer, detectMainTex, ensureStarterProject } from "../src/server.ts";
 
 async function withServer(
   options: Parameters<typeof createPaperForgeServer>[0],
@@ -194,8 +194,8 @@ test("compile endpoint returns PDF on success and structured diagnostics on fail
       assert.equal(errBody.diagnostics[0].line, 1);
     });
   } finally {
-    await fs.rm(ws, { recursive: true, force: true });
-    await fs.rm(binDir, { recursive: true, force: true });
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -220,7 +220,168 @@ test("compileLatexProject cancels cleanly via AbortSignal", async () => {
     assert.equal(res.ok, false);
     assert.equal(res.aborted, true);
   } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("detectMainTex selects documentclass entry over helper and split section files", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-main-"));
+  try {
+    await fs.mkdir(path.join(ws, "sections"), { recursive: true });
+    await fs.writeFile(path.join(ws, "elksty.tex"), "% helper style\n\\newcommand{\\foo}{bar}\n", "utf8");
+    await fs.writeFile(path.join(ws, "sections", "method.tex"), "\\section{Method}\nDetails.\n", "utf8");
+    await fs.writeFile(
+      path.join(ws, "fmg_audit_tjeecs.tex"),
+      "\\documentclass{elektr}\n\\begin{document}\n\\input{sections/method}\n\\end{document}\n",
+      "utf8"
+    );
+
+    const files = ["elksty.tex", "fmg_audit_tjeecs.tex", "sections/method.tex"];
+    assert.equal(await detectMainTex(ws, files), "fmg_audit_tjeecs.tex");
+  } finally {
     await fs.rm(ws, { recursive: true, force: true });
-    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("File API supports create, rename (with conflict/traversal checks), and delete", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-crud-"));
+  try {
+    await ensureStarterProject(ws);
+    await withServer({ projectRoot: ws }, async (base) => {
+      // Create nested section
+      const createRes = await fetch(`${base}/api/project/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "sections/intro.tex", content: "\\section{Intro}\nHello." }),
+      });
+      assert.equal(createRes.status, 200);
+      const created = (await createRes.json()) as { files: string[]; entryFile: string | null };
+      assert.equal(created.entryFile, "main.tex");
+      assert(created.files.includes("sections/intro.tex"));
+
+      // Rename section
+      const renRes = await fetch(`${base}/api/project/file/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ oldPath: "sections/intro.tex", newPath: "sections/method.tex" }),
+      });
+      assert.equal(renRes.status, 200);
+      const renamed = (await renRes.json()) as { files: string[] };
+      assert(!renamed.files.includes("sections/intro.tex"));
+      assert(renamed.files.includes("sections/method.tex"));
+
+      // Reject rename onto existing file
+      const conflictRes = await fetch(`${base}/api/project/file/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ oldPath: "sections/method.tex", newPath: "main.tex" }),
+      });
+      assert.equal(conflictRes.status, 409);
+
+      // Reject path traversal on rename & delete
+      const travRen = await fetch(`${base}/api/project/file/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ oldPath: "sections/method.tex", newPath: "../escape.tex" }),
+      });
+      assert.equal(travRen.status, 403);
+
+      const travDel = await fetch(`${base}/api/project/file?path=../escape.tex`, { method: "DELETE" });
+      assert.equal(travDel.status, 403);
+
+      // Delete split section
+      const delRes = await fetch(`${base}/api/project/file?path=sections/method.tex`, { method: "DELETE" });
+      assert.equal(delRes.status, 200);
+      const deleted = (await delRes.json()) as { files: string[] };
+      assert(!deleted.files.includes("sections/method.tex"));
+
+      const missingDel = await fetch(`${base}/api/project/file?path=sections/missing.tex`, { method: "DELETE" });
+      assert.equal(missingDel.status, 404);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("Multi-file project with elektr.cls (if present) and split \\input section compiles via detected main entry", async (t) => {
+  const tectonic = await probeBinary("tectonic");
+  if (!tectonic.available) {
+    t.skip("tectonic binary not installed");
+    return;
+  }
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-multifile-"));
+  const elektrPath = "C:\\Users\\mvk80\\OneDrive\\Desktop\\tjeecs-blind-manuscript-upload\\elektr.cls";
+  let hasElektr = false;
+  try {
+    await fs.copyFile(elektrPath, path.join(ws, "elektr.cls"));
+    hasElektr = true;
+  } catch {
+    hasElektr = false;
+  }
+
+  try {
+    await fs.mkdir(path.join(ws, "sections"), { recursive: true });
+    await fs.writeFile(
+      path.join(ws, "sections", "method.tex"),
+      "\\section{Methodology}\nWe cite prior work~\\cite{knuth1984}.\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(ws, "refs.bib"),
+      "@book{knuth1984, author={Donald E. Knuth}, title={The TeXbook}, year={1984}, publisher={Addison-Wesley}}\n",
+      "utf8"
+    );
+    const mainTex = hasElektr
+      ? [
+          "\\documentclass{elektr}",
+          "\\usepackage{hyperref}",
+          "\\usepackage{amsfonts,amssymb,amsmath,graphicx,booktabs,tabularx}",
+          "\\yil{}\\vol{}\\fpage{}\\lpage{}\\doi{}",
+          "\\title{Multi-File Smoke Test}",
+          "\\author[PaperForge]{PaperForge}",
+          "\\begin{document}",
+          "\\maketitle",
+          "\\begin{abstract}Split section smoke test.\\keywords{latex, split}\\end{abstract}",
+          "\\input{sections/method}",
+          "\\begin{thebibliography}{1}",
+          "\\bibitem{knuth1984} Donald E. Knuth, The TeXbook, 1984.",
+          "\\end{thebibliography}",
+          "\\end{document}",
+          "",
+        ].join("\n")
+      : [
+          "\\documentclass{article}",
+          "\\title{Multi-File Smoke Test}",
+          "\\author{PaperForge}",
+          "\\begin{document}",
+          "\\maketitle",
+          "\\input{sections/method}",
+          "\\begin{thebibliography}{1}",
+          "\\bibitem{knuth1984} Donald E. Knuth, The TeXbook, 1984.",
+          "\\end{thebibliography}",
+          "\\end{document}",
+          "",
+        ].join("\n");
+    await fs.writeFile(path.join(ws, "manuscript.tex"), mainTex, "utf8");
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      // Omit `entry` so server relies on detectMainTex
+      const res = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.status !== 200) {
+        const errBody = await res.text();
+        assert.fail(`Expected 200 PDF, got ${res.status}: ${errBody}`);
+      }
+      assert.equal(res.headers.get("content-type"), "application/pdf");
+      const buf = Buffer.from(await res.arrayBuffer());
+      assert.equal(buf.subarray(0, 5).toString("utf8"), "%PDF-");
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
   }
 });

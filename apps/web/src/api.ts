@@ -35,7 +35,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return res.json();
 }
 
-export async function listFiles(): Promise<{ projectRoot: string; files: string[] }> {
+export async function listFiles(): Promise<{ projectRoot: string; files: string[]; entryFile: string | null }> {
   const res = await fetch("/api/project/files");
   if (!res.ok) throw new Error(`Failed to list files (${res.status})`);
   return res.json();
@@ -50,7 +50,10 @@ export async function readFile(relPath: string): Promise<{ path: string; content
   return res.json();
 }
 
-export async function saveFile(relPath: string, content: string): Promise<{ files: string[] }> {
+export async function saveFile(
+  relPath: string,
+  content: string
+): Promise<{ files: string[]; entryFile: string | null }> {
   const res = await fetch("/api/project/file", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -63,7 +66,34 @@ export async function saveFile(relPath: string, content: string): Promise<{ file
   return res.json();
 }
 
-export async function openProjectFolder(dirPath: string): Promise<{ projectRoot: string; files: string[] }> {
+export async function renameProjectFile(
+  oldPath: string,
+  newPath: string
+): Promise<{ files: string[]; entryFile: string | null }> {
+  const res = await fetch("/api/project/file/rename", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ oldPath, newPath }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to rename ${oldPath}`);
+  return data;
+}
+
+export async function deleteProjectFile(
+  relPath: string
+): Promise<{ files: string[]; entryFile: string | null }> {
+  const res = await fetch(`/api/project/file?path=${encodeURIComponent(relPath)}`, {
+    method: "DELETE",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to delete ${relPath}`);
+  return data;
+}
+
+export async function openProjectFolder(
+  dirPath: string
+): Promise<{ projectRoot: string; files: string[]; entryFile: string | null }> {
   const res = await fetch("/api/project/open", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -124,7 +154,7 @@ export async function fetchTemplates(): Promise<TemplateInfo[]> {
 export async function applyTemplate(
   templateId: string,
   overwrite: boolean
-): Promise<{ written: string[]; skipped: string[]; files: string[] }> {
+): Promise<{ written: string[]; skipped: string[]; files: string[]; entryFile: string | null }> {
   const res = await fetch("/api/templates/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

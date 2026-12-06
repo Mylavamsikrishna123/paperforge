@@ -2,23 +2,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   applyTemplate,
   compileProject,
+  deleteProjectFile,
   exportDocx,
   fetchHealth,
   fetchTemplates,
   listFiles,
   openProjectFolder,
   readFile,
+  renameProjectFile,
   saveFile,
   type CompileDiagnostic,
   type HealthResponse,
   type TemplateInfo,
 } from "./api";
+import { FileTree } from "./components/FileTree";
 import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
 
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [projectRoot, setProjectRoot] = useState("");
   const [files, setFiles] = useState<string[]>([]);
+  const [entryFile, setEntryFile] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState("main.tex");
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
@@ -42,6 +46,10 @@ export function App() {
   const autoTimerRef = useRef<number | null>(null);
   const compileAbortRef = useRef<AbortController | null>(null);
   const compileSeqRef = useRef(0);
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+  const savedContentRef = useRef(savedContent);
+  savedContentRef.current = savedContent;
   const latestContentRef = useRef(content);
   latestContentRef.current = content;
 
@@ -54,18 +62,31 @@ export function App() {
     });
   }, []);
 
-  const loadFileIntoEditor = useCallback(async (relPath: string) => {
+  const loadFileIntoEditor = useCallback(async (relPath: string, skipAutoSave = false) => {
+    const prevFile = activeFileRef.current;
+    if (!skipAutoSave && prevFile && prevFile !== relPath && latestContentRef.current !== savedContentRef.current) {
+      await saveFile(prevFile, latestContentRef.current);
+    }
     const data = await readFile(relPath);
     setActiveFile(data.path);
     setContent(data.content);
     setSavedContent(data.content);
   }, []);
 
+  const resolveTargetEntry = useCallback(
+    (entryOverride?: string) => {
+      if (entryOverride) return entryOverride;
+      if (activeFile.endsWith(".tex") && (!entryFile || /\\documentclass\b/.test(content))) {
+        return activeFile;
+      }
+      return entryFile || files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
+    },
+    [activeFile, content, entryFile, files]
+  );
+
   const runCompile = useCallback(
     async (entryOverride?: string) => {
-      const targetEntry =
-        entryOverride ||
-        (activeFile.endsWith(".tex") ? activeFile : files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex");
+      const targetEntry = resolveTargetEntry(entryOverride);
 
       if (autoTimerRef.current !== null) {
         window.clearTimeout(autoTimerRef.current);
@@ -115,7 +136,7 @@ export function App() {
         }
       }
     },
-    [activeFile, files, revokePdf]
+    [resolveTargetEntry, revokePdf]
   );
 
   const handleSaveAndCompile = useCallback(async () => {
@@ -130,6 +151,7 @@ export function App() {
       const saved = await saveFile(activeFile, textToSave);
       setSavedContent(textToSave);
       setFiles(saved.files);
+      setEntryFile(saved.entryFile);
       await runCompile();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Save failed");
@@ -171,9 +193,10 @@ export function App() {
         setProjectRoot(listing.projectRoot);
         setFolderInput(listing.projectRoot);
         setFiles(listing.files);
-        const first = listing.files.find((f) => f === "main.tex") || listing.files[0];
+        setEntryFile(listing.entryFile);
+        const first = listing.entryFile || listing.files.find((f) => f === "main.tex") || listing.files[0];
         if (first) {
-          await loadFileIntoEditor(first);
+          await loadFileIntoEditor(first, true);
         }
         setStatusMsg(
           h.tectonic.available
@@ -210,10 +233,11 @@ export function App() {
       resetCompileState();
       setProjectRoot(res.projectRoot);
       setFiles(res.files);
+      setEntryFile(res.entryFile);
       setFolderModalOpen(false);
-      const first = res.files.find((f) => f === "main.tex") || res.files[0];
+      const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
-        await loadFileIntoEditor(first);
+        await loadFileIntoEditor(first, true);
       } else {
         setActiveFile("");
         setContent("");
@@ -230,10 +254,11 @@ export function App() {
       const res = await applyTemplate(templateId, overwriteTemplate);
       resetCompileState();
       setFiles(res.files);
+      setEntryFile(res.entryFile);
       setTemplateModalOpen(false);
-      const first = res.files.find((f) => f === "main.tex") || res.files[0];
+      const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
-        await loadFileIntoEditor(first);
+        await loadFileIntoEditor(first, true);
       }
       setStatusMsg(`Applied template '${templateId}' (${res.written.length} written, ${res.skipped.length} kept)`);
     } catch (err) {
@@ -241,16 +266,67 @@ export function App() {
     }
   };
 
+  const handleCreateFile = async (relPath: string) => {
+    try {
+      const starter = relPath.endsWith(".tex") ? `% ${relPath}\n` : "";
+      const saved = await saveFile(relPath, starter);
+      setFiles(saved.files);
+      setEntryFile(saved.entryFile);
+      await loadFileIntoEditor(relPath);
+      setStatusMsg(`Created ${relPath}`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to create file");
+    }
+  };
+
+  const handleRenameFile = async (oldPath: string, newPath: string) => {
+    try {
+      if (oldPath === activeFile && dirty) {
+        await saveFile(oldPath, latestContentRef.current);
+        setSavedContent(latestContentRef.current);
+      }
+      const res = await renameProjectFile(oldPath, newPath);
+      setFiles(res.files);
+      setEntryFile(res.entryFile);
+      if (activeFile === oldPath) {
+        setActiveFile(newPath);
+      }
+      setStatusMsg(`Renamed ${oldPath} -> ${newPath}`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to rename file");
+    }
+  };
+
+  const handleDeleteFile = async (relPath: string) => {
+    try {
+      const res = await deleteProjectFile(relPath);
+      setFiles(res.files);
+      setEntryFile(res.entryFile);
+      if (activeFile === relPath) {
+        const nextFile = res.entryFile || res.files[0];
+        if (nextFile) {
+          await loadFileIntoEditor(nextFile, true);
+        } else {
+          setActiveFile("");
+          setContent("");
+          setSavedContent("");
+        }
+      }
+      setStatusMsg(`Deleted ${relPath}`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to delete file");
+    }
+  };
+
   const handleExportDocx = async () => {
-    const targetEntry =
-      (activeFile.endsWith(".tex") ? activeFile : files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex"))) ||
-      "main.tex";
+    const targetEntry = resolveTargetEntry();
     setExporting(true);
     try {
       if (dirty && activeFile) {
         const saved = await saveFile(activeFile, content);
         setSavedContent(content);
         setFiles(saved.files);
+        setEntryFile(saved.entryFile);
       }
       setStatusMsg(`Exporting ${targetEntry} to Word (.docx)...`);
       const res = await exportDocx(targetEntry);
@@ -381,39 +457,44 @@ export function App() {
       <main className="split-workspace">
         <section className="pane pane-left" aria-label="LaTeX editor">
           <div className="pane-header">
-            <div className="file-tabs" role="tablist" aria-label="Project files">
-              {files.map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  role="tab"
-                  aria-selected={f === activeFile}
-                  className={`file-tab ${f === activeFile ? "active" : ""}`}
-                  onClick={() => loadFileIntoEditor(f)}
-                >
-                  {f}
-                </button>
-              ))}
+            <div className="active-file-meta">
+              <strong className="active-file-path">{activeFile || "No file selected"}</strong>
+              {entryFile && activeFile && entryFile !== activeFile && !/\\documentclass\b/.test(content) && (
+                <span className="compile-target-hint" title="Compiling this split file builds the detected main document">
+                  builds {entryFile}
+                </span>
+              )}
             </div>
             <span className="status-text" role="status">
               {statusMsg}
             </span>
           </div>
 
-          <div className="editor-container">
-            {activeFile ? (
-              <LatexEditor
-                filePath={activeFile}
-                value={content}
-                diagnostics={diagnostics}
-                jumpTarget={jumpTarget}
-                onChange={setContent}
-                onSave={handleSaveAndCompile}
-                onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
-              />
-            ) : (
-              <div className="empty-state">No editable `.tex` / `.bib` files found in this folder.</div>
-            )}
+          <div className="editor-split">
+            <FileTree
+              files={files}
+              activeFile={activeFile}
+              entryFile={entryFile}
+              onSelect={(relPath) => loadFileIntoEditor(relPath)}
+              onCreate={handleCreateFile}
+              onRename={handleRenameFile}
+              onDelete={handleDeleteFile}
+            />
+            <div className="editor-container">
+              {activeFile ? (
+                <LatexEditor
+                  filePath={activeFile}
+                  value={content}
+                  diagnostics={diagnostics}
+                  jumpTarget={jumpTarget}
+                  onChange={setContent}
+                  onSave={handleSaveAndCompile}
+                  onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
+                />
+              ) : (
+                <div className="empty-state">No editable `.tex` / `.bib` / `.cls` / `.sty` files found in this folder.</div>
+              )}
+            </div>
           </div>
 
           {showErrorPanel && diagnostics.length > 0 && (
