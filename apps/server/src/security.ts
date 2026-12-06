@@ -13,11 +13,11 @@ const DRIVE_PREFIX_RE = /^[A-Za-z]:/;
 
 /**
  * Resolve a user-supplied relative path safely inside `rootDir`,
- * rejecting absolute paths, `..` traversal, NUL bytes, and symlink escapes.
+ * rejecting absolute paths, drive prefixes, colons (NTFS ADS), `..` traversal, NUL bytes, and symlink escapes.
  */
 export async function safeResolveInside(rootDir: string, relativePath: string): Promise<string> {
   const cleaned = relativePath.replace(/\\/g, "/").trim();
-  if (!cleaned || cleaned.includes("\0") || cleaned.startsWith("/") || DRIVE_PREFIX_RE.test(cleaned)) {
+  if (!cleaned || cleaned.includes("\0") || cleaned.includes(":") || cleaned.startsWith("/") || DRIVE_PREFIX_RE.test(cleaned)) {
     throw new PathSecurityError(`Unsafe path rejected: ${relativePath}`);
   }
   const segments = cleaned.split("/").filter(Boolean);
@@ -68,10 +68,9 @@ export function extractHostname(hostOrOrigin: string | undefined, isOrigin: bool
 }
 
 export function isLoopbackRequest(hostHeader: string | undefined, originHeader: string | undefined): boolean {
-  if (hostHeader) {
-    const h = extractHostname(hostHeader, false);
-    if (!LOOPBACK_HOSTS.has(h)) return false;
-  }
+  if (!hostHeader) return false;
+  const h = extractHostname(hostHeader, false);
+  if (!LOOPBACK_HOSTS.has(h)) return false;
   if (originHeader) {
     const o = extractHostname(originHeader, true);
     if (!LOOPBACK_HOSTS.has(o)) return false;

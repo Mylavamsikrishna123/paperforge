@@ -4,8 +4,8 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
-import { PathSecurityError, safeResolveInside } from "../src/security.ts";
+import { MAX_COMPILE_TIMEOUT_MS, compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
+import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "../src/security.ts";
 import { createPaperForgeServer, detectMainTex, ensureStarterProject } from "../src/server.ts";
 import { ZipFormatError, decodeZip, encodeZip } from "../src/zip.ts";
 
@@ -484,5 +484,125 @@ test("ZIP round-trip works: import Prism/Overleaf zip, compile, export zip, and 
     });
   } finally {
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("Security pass: blocks write18, /etc/passwd, traversal entries, non-loopback Origin, and isolates compile cwd", async () => {
+  assert.equal(MAX_COMPILE_TIMEOUT_MS, 60_000);
+  assert.equal(isLoopbackRequest(undefined, undefined), false);
+  assert.equal(isLoopbackRequest("127.0.0.1:4311", undefined), true);
+  assert.equal(isLoopbackRequest("localhost:5173", "https://evil.example"), false);
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-secpass-"));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-secbin-"));
+  const sentinel = path.join(ws, "invoked.txt");
+  const spyScript = path.join(binDir, "spy-tectonic.mjs");
+  try {
+    await fs.writeFile(
+      spyScript,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        `fs.writeFileSync(${JSON.stringify(sentinel)}, JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2) }));`,
+        'const args = process.argv.slice(2);',
+        'const outIdx = args.indexOf("--outdir");',
+        'const outDir = args[outIdx + 1];',
+        'const entry = args[args.length - 1];',
+        'const pdfName = path.basename(entry, path.extname(entry)) + ".pdf";',
+        'fs.writeFileSync(path.join(outDir, pdfName), "%PDF-1.4\\n%isolated\\n");',
+      ].join("\n"),
+      "utf8"
+    );
+
+    await fs.writeFile(
+      path.join(ws, "write18.tex"),
+      "\\documentclass{article}\n\\begin{document}\n\\immediate\\write18{echo PWNED > pwned.txt}\n\\end{document}\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(ws, "passwd.tex"),
+      "\\documentclass{article}\n\\begin{document}\n\\input{/etc/passwd}\n\\end{document}\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(ws, "escape.tex"),
+      "\\documentclass{article}\n\\begin{document}\n\\input{../../secret.tex}\n\\openin1=C:/Windows/win.ini\n\\end{document}\n",
+      "utf8"
+    );
+    await fs.writeFile(
+      path.join(ws, "safe.tex"),
+      "\\documentclass{article}\n\\begin{document}\n% \\write18{ignored comment} \\input{/etc/passwd}\nHello.\n\\end{document}\n",
+      "utf8"
+    );
+
+    await withServer({ projectRoot: ws, tectonicBin: process.execPath, tectonicPrefixArgs: [spyScript] }, async (base) => {
+      // Malicious \write18 must fail BEFORE binary is even spawned
+      const w18 = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "write18.tex" }),
+      });
+      assert.equal(w18.status, 422);
+      const w18Body = (await w18.json()) as { diagnostics: Array<{ message: string }> };
+      assert(w18Body.diagnostics.some((d) => d.message.includes("write18")));
+
+      // Malicious \input{/etc/passwd} must fail safely
+      const pwd = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "passwd.tex" }),
+      });
+      assert.equal(pwd.status, 422);
+      const pwdBody = (await pwd.json()) as { diagnostics: Array<{ message: string }> };
+      assert(pwdBody.diagnostics.some((d) => d.message.includes("/etc/passwd")));
+
+      // Relative parent escape + \openin absolute Windows path must fail safely
+      const esc = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "escape.tex" }),
+      });
+      assert.equal(esc.status, 422);
+      const escBody = (await esc.json()) as { diagnostics: Array<{ file: string; message: string }> };
+      assert.equal(escBody.diagnostics.filter((d) => d.file === "escape.tex").length, 2);
+
+      // Binary was NEVER spawned on any malicious payload
+      await assert.rejects(() => fs.access(sentinel));
+
+      // Remove malicious fixtures so workspace contains only clean safe.tex
+      await Promise.all([
+        fs.unlink(path.join(ws, "write18.tex")),
+        fs.unlink(path.join(ws, "passwd.tex")),
+        fs.unlink(path.join(ws, "escape.tex")),
+      ]);
+
+      // Path traversal via /api/compile & /api/project/file returns 403
+      const travCompile = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "../outside.tex" }),
+      });
+      assert.equal(travCompile.status, 403);
+
+      // Non-loopback Origin rejected with 403
+      const badOrigin = await fetch(`${base}/api/health`, {
+        headers: { Origin: "https://attacker.example" },
+      });
+      assert.equal(badOrigin.status, 403);
+
+      // Benign commented TeX compiles with --untrusted inside an isolated temp dir (cwd !== ws)
+      const okRes = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "safe.tex" }),
+      });
+      assert.equal(okRes.status, 200);
+      const invoked = JSON.parse(await fs.readFile(sentinel, "utf8")) as { cwd: string; args: string[] };
+      assert.notEqual(path.resolve(invoked.cwd), await fs.realpath(ws));
+      assert(invoked.args.includes("--untrusted"));
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

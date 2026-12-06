@@ -171,6 +171,115 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
   return diagnostics.sort((a, b) => (a.severity === b.severity ? a.line - b.line : a.severity === "error" ? -1 : 1));
 }
 
+export const MAX_COMPILE_TIMEOUT_MS = 60_000;
+export const MAX_STAGE_BYTES = 50 * 1024 * 1024;
+export const MAX_COMPILE_PDF_BYTES = 50 * 1024 * 1024;
+const STAGE_SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
+const TEX_SCAN_EXTS = new Set([".tex", ".cls", ".sty"]);
+
+function stripTexLineComment(line: string): string {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "%") {
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && line[j] === "\\"; j--) backslashes++;
+      if (backslashes % 2 === 0) return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function isUnsafeTexTarget(rawTarget: string): boolean {
+  const target = rawTarget.trim().replace(/^['"]|['"]$/g, "");
+  if (!target || target.startsWith("\\") || target.startsWith("#")) return false;
+  const normalized = target.replace(/\\/g, "/");
+  if (normalized.includes("\0") || normalized.startsWith("/") || normalized.startsWith("~") || /^[A-Za-z]:/.test(normalized)) {
+    return true;
+  }
+  return normalized.split("/").some((seg) => seg === "..");
+}
+
+/**
+ * Scan TeX sources for shell-escape (`\write18`) or host-filesystem escapes before compilation.
+ */
+export function scanTexSecurity(relFile: string, content: string): CompileDiagnostic[] {
+  const diagnostics: CompileDiagnostic[] = [];
+  const lines = content.split(/\r?\n/);
+  const includeRe = /\\(?:input|include|includegraphics(?:\s*\[[^\]]*\])?|bibliography|lstinputlisting(?:\s*\[[^\]]*\])?|verbatiminput)(?![A-Za-z@])\s*(?:\{([^}]+)\}|([^\s%{}]+))/g;
+  const streamRe = /\\open(?:in|out)(?![A-Za-z@])[^\n=]*=\s*(?:\{([^}]+)\}|([^\s%{}]+))/g;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const code = stripTexLineComment(lines[idx]);
+    if (!code) continue;
+    const lineNo = idx + 1;
+
+    if (/\\write\s*18(?![0-9])/.test(code)) {
+      pushUniqueDiagnostic(diagnostics, {
+        file: relFile,
+        line: lineNo,
+        column: 1,
+        severity: "error",
+        message: "Security policy: \\write18 shell-escape is disabled.",
+      });
+    }
+
+    for (const re of [includeRe, streamRe]) {
+      re.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(code)) !== null) {
+        const rawTarget = (match[1] ?? match[2] ?? "").trim();
+        if (!rawTarget) continue;
+        // Handle comma-separated lists (e.g. \bibliography{a,b})
+        for (const item of rawTarget.split(",")) {
+          if (isUnsafeTexTarget(item)) {
+            pushUniqueDiagnostic(diagnostics, {
+              file: relFile,
+              line: lineNo,
+              column: 1,
+              severity: "error",
+              message: `Security policy: external or traversal path rejected (${item.trim()}).`,
+            });
+          }
+        }
+      }
+    }
+  }
+  return diagnostics;
+}
+
+async function stageProjectDirectory(
+  sourceDir: string,
+  destDir: string,
+  relDir = "",
+  state: { bytes: number; diagnostics: CompileDiagnostic[] } = { bytes: 0, diagnostics: [] }
+): Promise<{ bytes: number; diagnostics: CompileDiagnostic[] }> {
+  const curSrc = relDir ? path.join(sourceDir, relDir) : sourceDir;
+  const entries = await fs.readdir(curSrc, { withFileTypes: true });
+  await fs.mkdir(relDir ? path.join(destDir, relDir) : destDir, { recursive: true });
+
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || STAGE_SKIPPED_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    const srcPath = path.join(curSrc, entry.name);
+    const dstPath = path.join(destDir, ...rel.split("/"));
+
+    if (entry.isDirectory()) {
+      await stageProjectDirectory(sourceDir, destDir, rel, state);
+    } else if (entry.isFile()) {
+      const st = await fs.stat(srcPath);
+      state.bytes += st.size;
+      if (state.bytes > MAX_STAGE_BYTES) {
+        throw new Error(`Security policy: workspace staging size exceeds ${MAX_STAGE_BYTES} bytes.`);
+      }
+      const data = await fs.readFile(srcPath);
+      if (TEX_SCAN_EXTS.has(path.extname(entry.name).toLowerCase())) {
+        state.diagnostics.push(...scanTexSecurity(rel, data.toString("utf8")));
+      }
+      await fs.writeFile(dstPath, data);
+    }
+  }
+  return state;
+}
+
 export async function compileLatexProject(options: {
   projectRoot: string;
   entryFile: string;
@@ -182,16 +291,31 @@ export async function compileLatexProject(options: {
   const started = Date.now();
   const bin = await resolveExecutable("tectonic", options.tectonicBin);
   const prefixArgs = options.tectonicPrefixArgs || [];
-  const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
-  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-tex-"));
+  await safeResolveInside(options.projectRoot, options.entryFile);
+
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-tex-"));
+  const stageDir = path.join(workDir, "src");
+  const outDir = path.join(workDir, "out");
+  await fs.mkdir(outDir, { recursive: true });
 
   try {
+    const staged = await stageProjectDirectory(options.projectRoot, stageDir);
+    if (staged.diagnostics.length > 0) {
+      return {
+        ok: false,
+        durationMs: Date.now() - started,
+        log: staged.diagnostics.map((d) => `error: ${d.file}:${d.line}: ${d.message}`).join("\n"),
+        diagnostics: staged.diagnostics,
+      };
+    }
+
+    const stagedEntry = await safeResolveInside(stageDir, options.entryFile);
     const { stdout, stderr } = await execFileAsync(
       bin,
-      [...prefixArgs, "--keep-logs", "--outdir", outDir, absEntry],
+      [...prefixArgs, "--untrusted", "--keep-logs", "--outdir", outDir, stagedEntry],
       {
-        cwd: options.projectRoot,
-        timeout: options.timeoutMs ?? 90_000,
+        cwd: stageDir,
+        timeout: options.timeoutMs ?? MAX_COMPILE_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
         signal: options.signal,
         windowsHide: true,
@@ -199,9 +323,12 @@ export async function compileLatexProject(options: {
     );
 
     const log = [stdout, stderr].filter(Boolean).join("\n");
-    const pdfName = `${path.basename(absEntry, path.extname(absEntry))}.pdf`;
+    const pdfName = `${path.basename(stagedEntry, path.extname(stagedEntry))}.pdf`;
     const pdfPath = path.join(outDir, pdfName);
     const pdf = await fs.readFile(pdfPath);
+    if (pdf.length > MAX_COMPILE_PDF_BYTES) {
+      throw new Error(`Security policy: compiled PDF exceeds ${MAX_COMPILE_PDF_BYTES} bytes.`);
+    }
 
     return {
       ok: true,
@@ -262,7 +389,7 @@ export async function compileLatexProject(options: {
           ],
     };
   } finally {
-    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 }).catch(() => {});
   }
 }
 
@@ -314,6 +441,14 @@ export async function exportDocxProject(options: {
   const prefixArgs = options.pandocPrefixArgs || [];
   const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
   const entryText = await fs.readFile(absEntry, "utf8");
+  const secDiagnostics = scanTexSecurity(options.entryFile, entryText);
+  if (secDiagnostics.length > 0) {
+    return {
+      ok: false,
+      durationMs: Date.now() - started,
+      log: secDiagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`).join("\n"),
+    };
+  }
   const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-docx-"));
   const stem = path.basename(absEntry, path.extname(absEntry));
   const outDocx = path.join(outDir, `${stem}.docx`);
@@ -326,6 +461,7 @@ export async function exportDocxProject(options: {
       "latex",
       "-t",
       "docx",
+      "--sandbox",
       `--resource-path=${options.projectRoot}`,
       "-o",
       outDocx,

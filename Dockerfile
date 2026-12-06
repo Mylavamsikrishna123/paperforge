@@ -23,6 +23,7 @@ COPY --from=builder /app/apps/web/dist ./apps/web/dist
 COPY --from=builder /app/templates ./templates
 
 ENV HOST=0.0.0.0
+ENV ALLOW_NON_LOOPBACK=1
 ENV PORT=4311
 ENV WORKSPACE_DIR=/workspace
 ENV STATIC_DIR=/app/apps/web/dist
