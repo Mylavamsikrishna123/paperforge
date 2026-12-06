@@ -59,6 +59,15 @@ test("parseTexDiagnostics parses Tectonic and classic TeX errors", () => {
   assert.equal(d2.length, 1);
   assert.equal(d2[0].line, 27);
   assert(d2[0].message.includes("Missing $ inserted."));
+
+  // Duplicate summary + TeX bang block for same line/message should collapse to 1
+  const dupOut = [
+    "error: paper.tex:37: LaTeX Error: File `elk-creative' not found.",
+    "! LaTeX Error: File `elk-creative' not found.",
+    "l.37 \\section",
+  ].join("\n");
+  const d3 = parseTexDiagnostics(dupOut, "paper.tex");
+  assert.equal(d3.length, 1);
 });
 
 test("server API supports health, open folder, save/read files, and rejects traversal", async () => {

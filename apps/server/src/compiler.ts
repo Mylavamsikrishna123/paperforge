@@ -88,6 +88,16 @@ export interface CompileResult {
   diagnostics: CompileDiagnostic[];
 }
 
+function pushUniqueDiagnostic(list: CompileDiagnostic[], diag: CompileDiagnostic): void {
+  const exists = list.some(
+    (d) => d.file === diag.file && d.line === diag.line && d.severity === diag.severity && d.message === diag.message
+  );
+  if (!exists) list.push(diag);
+}
+
+/**
+ * Parse Tectonic / TeX CLI output into structured, deduplicated editor diagnostics.
+ */
 export function parseTexDiagnostics(logText: string, defaultFile: string): CompileDiagnostic[] {
   const diagnostics: CompileDiagnostic[] = [];
   const lines = logText.split(/\r?\n/);
@@ -99,7 +109,7 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
     const line = rawLine.trim();
     const tm = tectonicErrRe.exec(line);
     if (tm) {
-      diagnostics.push({
+      pushUniqueDiagnostic(diagnostics, {
         file: tm[2].trim(),
         line: Math.max(1, Number(tm[3]) || 1),
         column: 1,
@@ -118,19 +128,24 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
     const lineNumMatch = /^l\.(\d+)\b(.*)$/.exec(line);
     if (lineNumMatch && pendingBangError) {
       const ctx = lineNumMatch[2].trim();
-      diagnostics.push({
-        file: defaultFile,
-        line: Math.max(1, Number(lineNumMatch[1]) || 1),
-        column: 1,
-        severity: "error",
-        message: ctx ? `${pendingBangError} (${ctx})` : pendingBangError,
-      });
+      const baseDup = diagnostics.some(
+        (d) => d.line === Math.max(1, Number(lineNumMatch[1]) || 1) && d.message === pendingBangError
+      );
+      if (!baseDup) {
+        pushUniqueDiagnostic(diagnostics, {
+          file: defaultFile,
+          line: Math.max(1, Number(lineNumMatch[1]) || 1),
+          column: 1,
+          severity: "error",
+          message: ctx ? `${pendingBangError} (${ctx})` : pendingBangError,
+        });
+      }
       pendingBangError = null;
     }
   }
 
   if (pendingBangError) {
-    diagnostics.push({
+    pushUniqueDiagnostic(diagnostics, {
       file: defaultFile,
       line: 1,
       column: 1,
@@ -201,7 +216,8 @@ export async function compileLatexProject(options: {
       };
     }
 
-    const log = [nodeErr.stdout, nodeErr.stderr, nodeErr.message].filter(Boolean).join("\n");
+    const streams = [nodeErr.stdout, nodeErr.stderr].filter(Boolean).join("\n");
+    const log = streams || nodeErr.message || "";
     const parsed = parseTexDiagnostics(log, options.entryFile);
     return {
       ok: false,
