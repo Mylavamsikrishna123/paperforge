@@ -4,8 +4,10 @@ import {
   compileProject,
   deleteProjectFile,
   exportDocx,
+  exportProjectZip,
   fetchHealth,
   fetchTemplates,
+  importProjectZip,
   listFiles,
   openProjectFolder,
   readFile,
@@ -44,6 +46,7 @@ export function App() {
   const [autoCompile, setAutoCompile] = useState(true);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
   const autoTimerRef = useRef<number | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
   const compileAbortRef = useRef<AbortController | null>(null);
   const compileSeqRef = useRef(0);
   const activeFileRef = useRef(activeFile);
@@ -350,6 +353,54 @@ export function App() {
     }
   };
 
+  const handleImportZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      setStatusMsg(`Importing ${file.name}...`);
+      const res = await importProjectZip(file);
+      resetCompileState();
+      setFiles(res.files);
+      setEntryFile(res.entryFile);
+      const next = res.entryFile || res.files[0];
+      if (next) {
+        await loadFileIntoEditor(next, true);
+      } else {
+        setActiveFile("");
+        setContent("");
+        setSavedContent("");
+      }
+      setStatusMsg(`Imported ${res.imported} file${res.imported === 1 ? "" : "s"} from ${file.name}`);
+      if (next && next.endsWith(".tex") && health?.tectonic.available) {
+        void runCompile(next);
+      }
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "ZIP import failed");
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    try {
+      if (dirty && activeFile) {
+        const saved = await saveFile(activeFile, content);
+        setSavedContent(content);
+        setFiles(saved.files);
+        setEntryFile(saved.entryFile);
+      }
+      const { blob, filename } = await exportProjectZip();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatusMsg(`Downloaded ${filename}`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "ZIP export failed");
+    }
+  };
+
   const errorCount = diagnostics.filter((d) => d.severity === "error").length;
 
   const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
@@ -409,6 +460,30 @@ export function App() {
           </span>
           <button type="button" className="btn btn-secondary" onClick={() => setFolderModalOpen(true)}>
             Open Folder
+          </button>
+          <input
+            ref={zipInputRef}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            onChange={handleImportZipChange}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => zipInputRef.current?.click()}
+            title="Import a LaTeX project .zip (Prism / Overleaf)"
+          >
+            Import .zip
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleDownloadZip}
+            disabled={files.length === 0}
+            title="Download project (.zip)"
+          >
+            Download .zip
           </button>
           <button type="button" className="btn btn-secondary" onClick={() => setTemplateModalOpen(true)}>
             Templates

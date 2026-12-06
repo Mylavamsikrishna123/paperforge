@@ -193,3 +193,28 @@ export async function exportDocx(entry: string): Promise<DocxOutcome> {
     error: String(data.error || "DOCX export failed"),
   };
 }
+
+export async function importProjectZip(
+  file: Blob
+): Promise<{ imported: number; files: string[]; entryFile: string | null }> {
+  const res = await fetch("/api/project/import-zip", {
+    method: "POST",
+    headers: { "Content-Type": "application/zip" },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to import zip (${res.status})`);
+  return data;
+}
+
+export async function exportProjectZip(): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch("/api/project/export-zip");
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Failed to export zip (${res.status})`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get("Content-Disposition") || "";
+  const fnMatch = /filename="([^"]+)"/.exec(disp);
+  return { blob, filename: fnMatch?.[1] || "paperforge-project.zip" };
+}

@@ -4,10 +4,13 @@ import path from "node:path";
 import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
+import { ZipFormatError, decodeZip, encodeZip } from "./zip.ts";
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
+const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
 const EDITABLE_EXTS = new Set([".tex", ".bib", ".sty", ".cls", ".md", ".txt"]);
+const BUILD_ARTIFACT_EXTS = new Set([".aux", ".log", ".out", ".toc", ".bbl", ".blg", ".fls", ".fdb_latexmk"]);
 
 const DEFAULT_MAIN_TEX = String.raw`\documentclass[11pt]{article}
 \usepackage[margin=1in]{geometry}
@@ -112,18 +115,49 @@ export async function detectMainTex(rootDir: string, files: string[]): Promise<s
   return bestFile;
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function listExportableFiles(rootDir: string, relDir = ""): Promise<string[]> {
+  const dirPath = relDir ? path.join(rootDir, relDir) : rootDir;
+  const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  const files: string[] = [];
+
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...(await listExportableFiles(rootDir, rel)));
+    } else if (entry.isFile()) {
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith(".synctex.gz") || BUILD_ARTIFACT_EXTS.has(path.extname(lower))) continue;
+      files.push(rel);
+    }
+  }
+  return files.sort();
+}
+
+async function clearWorkspaceForImport(rootDir: string): Promise<void> {
+  const entries = await fs.readdir(rootDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
+    await fs.rm(path.join(rootDir, entry.name), { recursive: true, force: true });
+  }
+}
+
+async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > MAX_JSON_BYTES) {
-      throw new BodyLimitError(`Request exceeds ${MAX_JSON_BYTES} bytes`);
+    if (total > maxBytes) {
+      throw new BodyLimitError(`Request exceeds ${maxBytes} bytes`);
     }
     chunks.push(buf);
   }
-  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const text = (await readRawBody(req, MAX_JSON_BYTES)).toString("utf8").trim();
   if (!text) return {};
   const parsed = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -289,6 +323,54 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
+        if (method === "GET" && pathname === "/api/project/export-zip") {
+          const exportPaths = await listExportableFiles(state.projectRoot);
+          const zipEntries = await Promise.all(
+            exportPaths.map(async (rel) => {
+              const abs = await safeResolveInside(state.projectRoot, rel);
+              return { name: rel, data: await fs.readFile(abs) };
+            })
+          );
+          const archive = encodeZip(zipEntries);
+          const baseName = path.basename(state.projectRoot).replace(/[^a-zA-Z0-9._-]+/g, "-") || "paperforge-project";
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Length": String(archive.length),
+            "Content-Disposition": `attachment; filename="${baseName}.zip"`,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          res.end(archive);
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/project/import-zip") {
+          const rawZip = await readRawBody(req, MAX_ZIP_BYTES);
+          const entries = decodeZip(rawZip);
+          if (entries.length === 0) {
+            sendJson(res, 400, { error: "ZIP archive contains no importable files." });
+            return;
+          }
+          // Validate all destination paths before modifying anything on disk
+          const targets = await Promise.all(
+            entries.map(async (entry) => ({
+              absPath: await safeResolveInside(state.projectRoot, entry.name),
+              data: entry.data,
+            }))
+          );
+          if (reqUrl.searchParams.get("mode") !== "merge") {
+            await clearWorkspaceForImport(state.projectRoot);
+          }
+          for (const target of targets) {
+            await fs.mkdir(path.dirname(target.absPath), { recursive: true });
+            await fs.writeFile(target.absPath, target.data);
+          }
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, imported: targets.length, files, entryFile });
+          return;
+        }
+
         if (method === "POST" && pathname === "/api/compile") {
           const body = await readJsonBody(req);
           const files = await listProjectFiles(state.projectRoot);
@@ -425,7 +507,12 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      if (err instanceof PathSecurityError || err instanceof BadRequestError || err instanceof BodyLimitError) {
+      if (
+        err instanceof PathSecurityError ||
+        err instanceof BadRequestError ||
+        err instanceof BodyLimitError ||
+        err instanceof ZipFormatError
+      ) {
         sendJson(res, err.status, { error: err.message });
         return;
       }

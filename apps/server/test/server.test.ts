@@ -7,6 +7,7 @@ import test from "node:test";
 import { compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
 import { PathSecurityError, safeResolveInside } from "../src/security.ts";
 import { createPaperForgeServer, detectMainTex, ensureStarterProject } from "../src/server.ts";
+import { ZipFormatError, decodeZip, encodeZip } from "../src/zip.ts";
 
 async function withServer(
   options: Parameters<typeof createPaperForgeServer>[0],
@@ -383,5 +384,105 @@ test("Multi-file project with elektr.cls (if present) and split \\input section 
     });
   } finally {
     await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("ZIP codec rejects path traversal and corrupted archives", () => {
+  const malicious = encodeZip([{ name: "../escape.tex", data: Buffer.from("bad", "utf8") }]);
+  assert.throws(() => decodeZip(malicious), ZipFormatError);
+
+  const absPath = encodeZip([{ name: "C:/Windows/win.ini", data: Buffer.from("bad", "utf8") }]);
+  assert.throws(() => decodeZip(absPath), ZipFormatError);
+
+  const valid = encodeZip([{ name: "paper.tex", data: Buffer.from("\\documentclass{article}", "utf8") }]);
+  valid[40] ^= 0xff; // corrupt stored payload byte so CRC32 mismatch triggers
+  assert.throws(() => decodeZip(valid), ZipFormatError);
+});
+
+test("ZIP round-trip works: import Prism/Overleaf zip, compile, export zip, and re-import", async () => {
+  const tectonic = await probeBinary("tectonic");
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-zip-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.mkdir(path.join(ws, ".git"), { recursive: true });
+    await fs.writeFile(path.join(ws, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+
+    // Simulate an Overleaf / Prism export wrapped inside a top-level folder + macOS metadata
+    const prismZip = encodeZip([
+      {
+        name: "prism-export/paper.tex",
+        data: Buffer.from(
+          "\\documentclass{article}\n\\begin{document}\n\\input{sections/intro}\n\\end{document}\n",
+          "utf8"
+        ),
+      },
+      {
+        name: "prism-export/sections/intro.tex",
+        data: Buffer.from("\\section{Imported}\nMigrated cleanly.\n", "utf8"),
+      },
+      {
+        name: "__MACOSX/prism-export/._paper.tex",
+        data: Buffer.from("mac-resource-fork", "utf8"),
+      },
+    ]);
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      // Reject bad traversal zip without clobbering workspace
+      const badZip = encodeZip([{ name: "../../evil.tex", data: Buffer.from("nope", "utf8") }]);
+      const badRes = await fetch(`${base}/api/project/import-zip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: new Uint8Array(badZip),
+      });
+      assert.equal(badRes.status, 400);
+
+      // 1. Import Prism zip
+      const importRes = await fetch(`${base}/api/project/import-zip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: new Uint8Array(prismZip),
+      });
+      assert.equal(importRes.status, 200);
+      const imported = (await importRes.json()) as { imported: number; files: string[]; entryFile: string | null };
+      assert.equal(imported.imported, 2);
+      assert.equal(imported.entryFile, "paper.tex");
+      assert.deepEqual(imported.files, ["paper.tex", "sections/intro.tex"]);
+      // .git metadata preserved across replace-mode import
+      assert.equal(await fs.readFile(path.join(ws, ".git", "HEAD"), "utf8"), "ref: refs/heads/main\n");
+
+      // 2. Compile imported project
+      if (tectonic.available) {
+        const compRes = await fetch(`${base}/api/compile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert.equal(compRes.status, 200);
+        const pdf = Buffer.from(await compRes.arrayBuffer());
+        assert.equal(pdf.subarray(0, 5).toString("utf8"), "%PDF-");
+      }
+
+      // 3. Export project (.zip)
+      const exportRes = await fetch(`${base}/api/project/export-zip`);
+      assert.equal(exportRes.status, 200);
+      assert.equal(exportRes.headers.get("content-type"), "application/zip");
+      const exportedZip = Buffer.from(await exportRes.arrayBuffer());
+
+      // Mutate workspace and verify re-import restores exact files
+      await fetch(`${base}/api/project/file?path=sections/intro.tex`, { method: "DELETE" });
+
+      // 4. Re-import exported zip
+      const reimportRes = await fetch(`${base}/api/project/import-zip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: new Uint8Array(exportedZip),
+      });
+      assert.equal(reimportRes.status, 200);
+      const reimported = (await reimportRes.json()) as { files: string[]; entryFile: string | null };
+      assert.equal(reimported.entryFile, "paper.tex");
+      assert.deepEqual(reimported.files, ["paper.tex", "sections/intro.tex"]);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
