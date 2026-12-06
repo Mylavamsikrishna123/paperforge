@@ -27,5 +27,11 @@ PaperForge is a narrow, local-first academic writing tool:
 ## Local Machine Notes (Current Dev Environment)
 
 - OS: Windows (PowerShell 5.1)
-- Available locally: `node v24.18.0`, `npm 11.16.0`
-- Not currently on `PATH` natively: `docker`, `tectonic`, `pandoc` (the local server must degrade cleanly with an explicit binary-missing message in `/api/health` and UI diagnostics until installed or run via Docker).
+- Available locally: `node v24.18.0`, `npm 11.16.0`, `Tectonic 0.17.0` (`%LOCALAPPDATA%\PaperForge\bin\tectonic.exe`), `Pandoc 3.14` (`%LOCALAPPDATA%\Pandoc\pandoc.exe`)
+- Not installed on host: `docker`
+
+## Recent Progress
+
+- **Weeks 1 & 2:** Core Node/TS server + CodeMirror 6 + PDF preview, IEEE/Springer/Thesis templates, Pandoc `.docx` export, 5-paper regression suite, Docker setup.
+- **Week 3 Mon (Error Panel):** Added clickable diagnostics drawer in [App.tsx](apps/web/src/App.tsx) with severity sorting, deduplication, raw log toggle, and cursor/scroll jump-to-line in [LatexEditor.tsx](apps/web/src/components/LatexEditor.tsx) while keeping the last compiled PDF visible on compile failures.
+- **Next:** Week 3 Tue — Debounced auto-compile (`1.5s`), aborting in-flight compiles, and compile status indicator (`compiling` / `ok` / `error`).

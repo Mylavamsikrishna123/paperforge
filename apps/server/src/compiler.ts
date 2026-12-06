@@ -103,6 +103,7 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
   const lines = logText.split(/\r?\n/);
 
   const tectonicErrRe = /^(error|warning):\s+([^:\n]+):(\d+):(?:\d+:)?\s*(.+)$/i;
+  const tectonicNoLineRe = /^(error|warning):\s+([^:\n]+\.(?:tex|bib|cls|sty)):\s*(.+)$/i;
   let pendingBangError: string | null = null;
 
   for (const rawLine of lines) {
@@ -120,6 +121,19 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
       continue;
     }
 
+    const nlm = tectonicNoLineRe.exec(line);
+    if (nlm) {
+      pushUniqueDiagnostic(diagnostics, {
+        file: nlm[2].trim(),
+        line: 1,
+        column: 1,
+        severity: nlm[1].toLowerCase() === "warning" ? "warning" : "error",
+        message: nlm[3].trim(),
+      });
+      pendingBangError = null;
+      continue;
+    }
+
     if (line.startsWith("! ")) {
       pendingBangError = line.slice(2).trim();
       continue;
@@ -127,14 +141,13 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
 
     const lineNumMatch = /^l\.(\d+)\b(.*)$/.exec(line);
     if (lineNumMatch && pendingBangError) {
+      const parsedLine = Math.max(1, Number(lineNumMatch[1]) || 1);
       const ctx = lineNumMatch[2].trim();
-      const baseDup = diagnostics.some(
-        (d) => d.line === Math.max(1, Number(lineNumMatch[1]) || 1) && d.message === pendingBangError
-      );
+      const baseDup = diagnostics.some((d) => d.line === parsedLine && d.message === pendingBangError);
       if (!baseDup) {
         pushUniqueDiagnostic(diagnostics, {
           file: defaultFile,
-          line: Math.max(1, Number(lineNumMatch[1]) || 1),
+          line: parsedLine,
           column: 1,
           severity: "error",
           message: ctx ? `${pendingBangError} (${ctx})` : pendingBangError,
@@ -154,7 +167,7 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
     });
   }
 
-  return diagnostics;
+  return diagnostics.sort((a, b) => (a.severity === b.severity ? a.line - b.line : a.severity === "error" ? -1 : 1));
 }
 
 export async function compileLatexProject(options: {

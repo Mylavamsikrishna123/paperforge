@@ -13,7 +13,7 @@ import {
   type HealthResponse,
   type TemplateInfo,
 } from "./api";
-import { LatexEditor } from "./components/LatexEditor";
+import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
 
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -27,6 +27,9 @@ export function App() {
   const [statusMsg, setStatusMsg] = useState("Loading workspace...");
   const [diagnostics, setDiagnostics] = useState<CompileDiagnostic[]>([]);
   const [compileLog, setCompileLog] = useState("");
+  const [showErrorPanel, setShowErrorPanel] = useState(false);
+  const [showRawLog, setShowRawLog] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
   const [missingBinary, setMissingBinary] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
@@ -65,11 +68,13 @@ export function App() {
           const url = URL.createObjectURL(res.pdfBlob);
           revokePdf(url);
           setDiagnostics([]);
+          setShowErrorPanel(false);
           setCompileLog("");
           setMissingBinary(null);
           setStatusMsg(`Compiled ${targetEntry} in ${res.durationMs} ms`);
         } else {
           setDiagnostics(res.diagnostics);
+          setShowErrorPanel(true);
           setCompileLog(res.log);
           setMissingBinary(res.missingBinary);
           setStatusMsg(
@@ -124,7 +129,18 @@ export function App() {
         if (active) setStatusMsg(err instanceof Error ? err.message : "Failed to initialize");
       }
     })();
-    return () => {
+    const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+
+  const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
+    const matchedFile =
+      files.find((f) => f === diag.file || f.endsWith(`/${diag.file}`) || diag.file.endsWith(f)) || activeFile;
+    if (matchedFile && matchedFile !== activeFile) {
+      await loadFileIntoEditor(matchedFile);
+    }
+    setJumpTarget({ file: matchedFile || diag.file, line: diag.line, seq: Date.now() });
+  };
+
+  return () => {
       active = false;
     };
   }, [loadFileIntoEditor]);
@@ -202,6 +218,17 @@ export function App() {
     }
   };
 
+  const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+
+  const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
+    const matchedFile =
+      files.find((f) => f === diag.file || f.endsWith(`/${diag.file}`) || diag.file.endsWith(f)) || activeFile;
+    if (matchedFile && matchedFile !== activeFile) {
+      await loadFileIntoEditor(matchedFile);
+    }
+    setJumpTarget({ file: matchedFile || diag.file, line: diag.line, seq: Date.now() });
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -253,6 +280,17 @@ export function App() {
           >
             {compiling ? "Compiling..." : "Compile"}
           </button>
+          {diagnostics.length > 0 && (
+            <button
+              type="button"
+              className={`btn ${errorCount > 0 ? "btn-danger" : "btn-secondary"}`}
+              onClick={() => setShowErrorPanel((v) => !v)}
+              aria-expanded={showErrorPanel}
+              title="Toggle compiler error and warning panel"
+            >
+              {errorCount > 0 ? `Errors (${errorCount})` : `Warnings (${diagnostics.length})`}
+            </button>
+          )}
         </div>
       </header>
 
@@ -284,6 +322,7 @@ export function App() {
                 filePath={activeFile}
                 value={content}
                 diagnostics={diagnostics}
+                jumpTarget={jumpTarget}
                 onChange={setContent}
                 onSave={handleSaveAndCompile}
                 onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
@@ -292,6 +331,55 @@ export function App() {
               <div className="empty-state">No editable `.tex` / `.bib` files found in this folder.</div>
             )}
           </div>
+
+          {showErrorPanel && diagnostics.length > 0 && (
+            <aside className="error-panel" aria-label="Compiler diagnostics">
+              <div className="error-panel-head">
+                <strong>
+                  Diagnostics ({diagnostics.length})
+                </strong>
+                <div className="error-panel-actions">
+                  {compileLog && (
+                    <button
+                      type="button"
+                      className="btn-link"
+                      onClick={() => setShowRawLog((v) => !v)}
+                    >
+                      {showRawLog ? "Hide Log" : "Show Log"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-link"
+                    onClick={() => setShowErrorPanel(false)}
+                    aria-label="Close error panel"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              <ul className="diag-list">
+                {diagnostics.map((d, idx) => (
+                  <li key={`${d.file}:${d.line}:${idx}`}>
+                    <button
+                      type="button"
+                      className={`diag-item diag-${d.severity}`}
+                      onClick={() => handleJumpToDiagnostic(d)}
+                    >
+                      <span className={`diag-badge badge-${d.severity}`}>
+                        {d.severity === "error" ? "ERR" : "WARN"}
+                      </span>
+                      <code className="diag-loc">
+                        {d.file}:{d.line}
+                      </code>
+                      <span className="diag-msg">{d.message}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {showRawLog && compileLog && <pre className="log-pre">{compileLog}</pre>}
+            </aside>
+          )}
         </section>
 
         <section className="pane pane-right" aria-label="Compiled PDF preview">

@@ -7,10 +7,17 @@ import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { CompileDiagnostic } from "../api";
 
+export interface JumpTarget {
+  file: string;
+  line: number;
+  seq: number;
+}
+
 interface LatexEditorProps {
   filePath: string;
   value: string;
   diagnostics: CompileDiagnostic[];
+  jumpTarget: JumpTarget | null;
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onCompile: () => void;
@@ -20,6 +27,7 @@ export function LatexEditor({
   filePath,
   value,
   diagnostics,
+  jumpTarget,
   onChange,
   onSave,
   onCompile,
@@ -111,6 +119,21 @@ export function LatexEditor({
       });
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
   }, [diagnostics, filePath, value]);
+
+  // Scroll and move cursor when user clicks an item in the Error Panel
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !jumpTarget) return;
+    if (jumpTarget.file && !filePath.endsWith(jumpTarget.file) && !jumpTarget.file.endsWith(filePath)) return;
+    const doc = view.state.doc;
+    const clamped = Math.min(Math.max(1, jumpTarget.line), doc.lines);
+    const lineInfo = doc.line(clamped);
+    view.dispatch({
+      selection: { anchor: lineInfo.from },
+      effects: EditorView.scrollIntoView(lineInfo.from, { y: "center" }),
+    });
+    view.focus();
+  }, [jumpTarget, filePath]);
 
   return <div ref={hostRef} className="cm-host" aria-label="LaTeX CodeMirror editor" />;
 }
