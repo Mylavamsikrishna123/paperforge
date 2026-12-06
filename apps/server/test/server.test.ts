@@ -7,6 +7,7 @@ import test from "node:test";
 import { MAX_COMPILE_TIMEOUT_MS, compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "../src/security.ts";
 import { createPaperForgeServer, detectMainTex, ensureStarterProject } from "../src/server.ts";
+import { forwardSyncLookup, parseSyncTexContent, reverseSyncLookup } from "../src/synctex.ts";
 import { ZipFormatError, decodeZip, encodeZip } from "../src/zip.ts";
 
 async function withServer(
@@ -604,5 +605,139 @@ test("Security pass: blocks write18, /etc/passwd, traversal entries, non-loopbac
   } finally {
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("SyncTeX parser performs forward and reverse lookups across split files and pages", () => {
+  const sample = [
+    "SyncTeX Version:1",
+    "Input:1:/tmp/stage/main.tex",
+    "Input:2:/tmp/stage/sections/intro.tex",
+    "Output:pdf",
+    "Magnification:1000",
+    "Unit:1",
+    "X Offset:0",
+    "Y Offset:0",
+    "Content:",
+    "{1",
+    "(1,12:4736287,6578176:26214400,657818,0",
+    "h1,12:4736287,6578176:26214400,657818,0",
+    ")",
+    "}1",
+    "{4",
+    "(2,45:4736287,13156352:26214400,657818,0",
+    "h2,45:4736287,13156352:26214400,657818,0",
+    ")",
+    "}4",
+  ].join("\n");
+
+  const idx = parseSyncTexContent(sample, "/tmp/stage", "main.tex");
+  const fwd = forwardSyncLookup(idx, "sections/intro.tex", 45);
+  assert.equal(fwd.found, true);
+  if (fwd.found) {
+    assert.equal(fwd.page, 4);
+    assert.equal(fwd.file, "sections/intro.tex");
+    assert(fwd.xPt > 70 && fwd.xPt < 75);
+    assert(fwd.yPt > 185 && fwd.yPt < 205);
+
+    const rev = reverseSyncLookup(idx, fwd.page, fwd.xPt + 10, fwd.yPt + 5);
+    assert.equal(rev.found, true);
+    if (rev.found) {
+      assert.equal(rev.file, "sections/intro.tex");
+      assert.equal(rev.line, 45);
+    }
+  }
+});
+
+test("SyncTeX API resolves forward & reverse jumps on 14-page manuscript (or multi-page fallback)", async (t) => {
+  const tectonic = await probeBinary("tectonic");
+  if (!tectonic.available) {
+    t.skip("tectonic binary not installed");
+    return;
+  }
+
+  const realPaperDir = "C:\\Users\\mvk80\\OneDrive\\Desktop\\tjeecs-blind-manuscript-upload";
+  let hasRealPaper = false;
+  try {
+    await fs.access(path.join(realPaperDir, "fmg_audit_tjeecs.tex"));
+    hasRealPaper = true;
+  } catch {
+    hasRealPaper = false;
+  }
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-synctex-"));
+  try {
+    let entryFile = "multipage.tex";
+    let earlyLine = 4;
+    let lateLine = 10;
+
+    if (hasRealPaper) {
+      await fs.cp(realPaperDir, ws, { recursive: true });
+      entryFile = "fmg_audit_tjeecs.tex";
+      earlyLine = 18;
+      lateLine = 210;
+    } else {
+      await fs.writeFile(
+        path.join(ws, entryFile),
+        [
+          "\\documentclass{article}",
+          "\\begin{document}",
+          "\\section{Page One}",
+          "Early paragraph on page one.",
+          "\\newpage",
+          "\\newpage",
+          "\\section{Page Three}",
+          "Later paragraph on page three.",
+          "\\end{document}",
+        ].join("\n"),
+        "utf8"
+      );
+      earlyLine = 4;
+      lateLine = 8;
+    }
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      const compRes = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: entryFile }),
+      });
+      assert.equal(compRes.status, 200);
+      assert.equal(compRes.headers.get("x-synctex-available"), "1");
+
+      const earlyFwdRes = await fetch(`${base}/api/synctex/forward`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file: entryFile, line: earlyLine }),
+      });
+      const earlyFwd = (await earlyFwdRes.json()) as { found: boolean; page?: number };
+      assert.equal(earlyFwd.found, true);
+
+      const lateFwdRes = await fetch(`${base}/api/synctex/forward`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ file: entryFile, line: lateLine }),
+      });
+      const lateFwd = (await lateFwdRes.json()) as {
+        found: boolean;
+        page: number;
+        xPt: number;
+        yPt: number;
+      };
+      assert.equal(lateFwd.found, true);
+      assert(lateFwd.page > (earlyFwd.page || 1), `Expected later line on later page, got ${lateFwd.page}`);
+
+      const revRes = await fetch(`${base}/api/synctex/reverse`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page: lateFwd.page, xPt: lateFwd.xPt + 4, yPt: lateFwd.yPt + 4 }),
+      });
+      const rev = (await revRes.json()) as { found: boolean; file: string; line: number };
+      assert.equal(rev.found, true);
+      assert.equal(rev.file, entryFile);
+      assert(Math.abs(rev.line - lateLine) <= 10, `Expected reverse line near ${lateLine}, got ${rev.line}`);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

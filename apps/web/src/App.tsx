@@ -7,11 +7,13 @@ import {
   exportProjectZip,
   fetchHealth,
   fetchTemplates,
+  forwardSynctex,
   importProjectZip,
   listFiles,
   openProjectFolder,
   readFile,
   renameProjectFile,
+  reverseSynctex,
   saveFile,
   type CompileDiagnostic,
   type HealthResponse,
@@ -19,6 +21,7 @@ import {
 } from "./api";
 import { FileTree } from "./components/FileTree";
 import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
+import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
 
 export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -36,6 +39,9 @@ export function App() {
   const [showErrorPanel, setShowErrorPanel] = useState(false);
   const [showRawLog, setShowRawLog] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [cursorLine, setCursorLine] = useState(1);
+  const [synctexAvailable, setSynctexAvailable] = useState(false);
+  const [pdfHighlight, setPdfHighlight] = useState<PdfHighlightTarget | null>(null);
   const [missingBinary, setMissingBinary] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [folderInput, setFolderInput] = useState("");
@@ -115,6 +121,7 @@ export function App() {
           setShowErrorPanel(false);
           setCompileLog("");
           setMissingBinary(null);
+          setSynctexAvailable(res.synctexAvailable);
           setCompileState("ok");
           setStatusMsg(`Compiled ${targetEntry} in ${res.durationMs} ms`);
         } else {
@@ -226,6 +233,8 @@ export function App() {
     setDiagnostics([]);
     setCompileLog("");
     setShowErrorPanel(false);
+    setSynctexAvailable(false);
+    setPdfHighlight(null);
     setCompileState("idle");
   }, [revokePdf]);
 
@@ -412,6 +421,53 @@ export function App() {
     setJumpTarget({ file: matchedFile || diag.file, line: diag.line, seq: Date.now() });
   };
 
+  const handleSyncToPdf = useCallback(
+    async (lineOverride?: number) => {
+      if (!activeFile || !synctexAvailable) return;
+      const targetLine = lineOverride ?? cursorLine;
+      try {
+        const res = await forwardSynctex(activeFile, targetLine);
+        if (res.found) {
+          setPdfHighlight({
+            page: res.page,
+            xPt: res.xPt,
+            yPt: res.yPt,
+            widthPt: res.widthPt,
+            heightPt: res.heightPt,
+            seq: Date.now(),
+          });
+          setStatusMsg(`Synced ${res.file}:${res.line} -> page ${res.page}`);
+        } else {
+          setStatusMsg(`No SyncTeX match for ${activeFile}:${targetLine}`);
+        }
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : "SyncTeX forward lookup failed");
+      }
+    },
+    [activeFile, cursorLine, synctexAvailable]
+  );
+
+  const handlePdfClick = useCallback(
+    async (page: number, xPt: number, yPt: number) => {
+      if (!synctexAvailable) return;
+      try {
+        const res = await reverseSynctex(page, xPt, yPt);
+        if (res.found) {
+          const matchedFile =
+            files.find((f) => f === res.file || f.endsWith(`/${res.file}`) || res.file.endsWith(f)) || res.file;
+          if (matchedFile && matchedFile !== activeFile && files.includes(matchedFile)) {
+            await loadFileIntoEditor(matchedFile);
+          }
+          setJumpTarget({ file: matchedFile, line: res.line, seq: Date.now() });
+          setStatusMsg(`PDF page ${page} -> ${matchedFile}:${res.line}`);
+        }
+      } catch (err) {
+        setStatusMsg(err instanceof Error ? err.message : "SyncTeX reverse lookup failed");
+      }
+    },
+    [activeFile, files, loadFileIntoEditor, synctexAvailable]
+  );
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -539,6 +595,16 @@ export function App() {
                   builds {entryFile}
                 </span>
               )}
+              {synctexAvailable && activeFile.endsWith(".tex") && (
+                <button
+                  type="button"
+                  className="file-tree-add-btn"
+                  onClick={() => handleSyncToPdf()}
+                  title="Jump from current source line to PDF (Ctrl+Shift+J)"
+                >
+                  Sync -&gt; PDF
+                </button>
+              )}
             </div>
             <span className="status-text" role="status">
               {statusMsg}
@@ -565,6 +631,8 @@ export function App() {
                   onChange={setContent}
                   onSave={handleSaveAndCompile}
                   onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
+                  onCursorLineChange={setCursorLine}
+                  onSyncToPdf={handleSyncToPdf}
                 />
               ) : (
                 <div className="empty-state">No editable `.tex` / `.bib` / `.cls` / `.sty` files found in this folder.</div>
@@ -637,7 +705,12 @@ export function App() {
 
           <div className="preview-container">
             {pdfUrl ? (
-              <iframe className="pdf-frame" src={pdfUrl} title="Compiled PDF preview" />
+              <PdfViewer
+                pdfUrl={pdfUrl}
+                synctexAvailable={synctexAvailable}
+                highlight={pdfHighlight}
+                onPageClick={handlePdfClick}
+              />
             ) : (
               <div className="preview-placeholder">
                 {missingBinary ? (

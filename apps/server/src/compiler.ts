@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import zlib from "node:zlib";
 import { safeResolveInside } from "./security.ts";
+import { parseSyncTexContent, type SyncTexIndex } from "./synctex.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -85,6 +87,7 @@ export interface CompileResult {
   missingBinary?: string;
   durationMs: number;
   pdf?: Buffer;
+  synctex?: SyncTexIndex;
   log: string;
   diagnostics: CompileDiagnostic[];
 }
@@ -312,7 +315,7 @@ export async function compileLatexProject(options: {
     const stagedEntry = await safeResolveInside(stageDir, options.entryFile);
     const { stdout, stderr } = await execFileAsync(
       bin,
-      [...prefixArgs, "--untrusted", "--keep-logs", "--outdir", outDir, stagedEntry],
+      [...prefixArgs, "--untrusted", "--synctex", "--keep-logs", "--outdir", outDir, stagedEntry],
       {
         cwd: stageDir,
         timeout: options.timeoutMs ?? MAX_COMPILE_TIMEOUT_MS,
@@ -323,17 +326,33 @@ export async function compileLatexProject(options: {
     );
 
     const log = [stdout, stderr].filter(Boolean).join("\n");
-    const pdfName = `${path.basename(stagedEntry, path.extname(stagedEntry))}.pdf`;
+    const stem = path.basename(stagedEntry, path.extname(stagedEntry));
+    const pdfName = `${stem}.pdf`;
     const pdfPath = path.join(outDir, pdfName);
     const pdf = await fs.readFile(pdfPath);
     if (pdf.length > MAX_COMPILE_PDF_BYTES) {
       throw new Error(`Security policy: compiled PDF exceeds ${MAX_COMPILE_PDF_BYTES} bytes.`);
     }
 
+    let synctex: SyncTexIndex | undefined;
+    try {
+      const gzData = await fs.readFile(path.join(outDir, `${stem}.synctex.gz`));
+      const synctexText = zlib.gunzipSync(gzData).toString("utf8");
+      synctex = parseSyncTexContent(synctexText, stageDir, options.entryFile);
+    } catch {
+      try {
+        const rawText = await fs.readFile(path.join(outDir, `${stem}.synctex`), "utf8");
+        synctex = parseSyncTexContent(rawText, stageDir, options.entryFile);
+      } catch {
+        // SyncTeX output absent (e.g. non-SyncTeX mock binary); leave undefined
+      }
+    }
+
     return {
       ok: true,
       durationMs: Date.now() - started,
       pdf,
+      synctex,
       log,
       diagnostics: parseTexDiagnostics(log, options.entryFile),
     };

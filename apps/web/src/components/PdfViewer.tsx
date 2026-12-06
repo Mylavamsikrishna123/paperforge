@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from "react";
+import * as pdfjsLib from "pdfjs-dist";
+import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+export interface PdfHighlightTarget {
+  page: number;
+  xPt: number;
+  yPt: number;
+  widthPt: number;
+  heightPt: number;
+  seq: number;
+}
+
+export interface PdfViewerProps {
+  pdfUrl: string;
+  synctexAvailable: boolean;
+  highlight: PdfHighlightTarget | null;
+  onPageClick: (page: number, xPt: number, yPt: number) => void;
+}
+
+interface PageSize {
+  widthPt: number;
+  heightPt: number;
+}
+
+/**
+ * Renders multi-page compiled PDFs onto HiDPI Canvas elements with click-to-source and forward-SyncTeX highlight overlays.
+ */
+export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: PdfViewerProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
+  const wrapperRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const [zoom, setZoom] = useState(1.1);
+  const [pageSizes, setPageSizes] = useState<PageSize[]>([]);
+  const [renderErr, setRenderErr] = useState<string | null>(null);
+  const [activeFlash, setActiveFlash] = useState<PdfHighlightTarget | null>(null);
+  const onPageClickRef = useRef(onPageClick);
+  onPageClickRef.current = onPageClick;
+
+  useEffect(() => {
+    let cancelled = false;
+    const renderTasks: Array<{ cancel: () => void }> = [];
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+    const prevScrollTop = scrollRef.current?.scrollTop ?? 0;
+
+    (async () => {
+      try {
+        setRenderErr(null);
+        loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
+        const doc = await loadingTask.promise;
+        if (cancelled) return;
+
+        const sizes: PageSize[] = [];
+        for (let p = 1; p <= doc.numPages; p++) {
+          const page = await doc.getPage(p);
+          if (cancelled) return;
+          const vp1 = page.getViewport({ scale: 1 });
+          sizes.push({ widthPt: vp1.width, heightPt: vp1.height });
+        }
+        setPageSizes(sizes);
+
+        // Wait one animation frame for <canvas> refs to mount
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        if (cancelled) return;
+
+        if (scrollRef.current && prevScrollTop > 0) {
+          scrollRef.current.scrollTop = prevScrollTop;
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        for (let p = 1; p <= doc.numPages; p++) {
+          if (cancelled) return;
+          const canvas = canvasRefs.current.get(p);
+          if (!canvas) continue;
+          const page = await doc.getPage(p);
+          if (cancelled) return;
+
+          const cssViewport = page.getViewport({ scale: zoom });
+          const renderViewport = page.getViewport({ scale: zoom * dpr });
+          canvas.width = Math.floor(renderViewport.width);
+          canvas.height = Math.floor(renderViewport.height);
+          canvas.style.width = `${cssViewport.width}px`;
+          canvas.style.height = `${cssViewport.height}px`;
+
+          const ctx = canvas.getContext("2d");
+          if (!ctx) continue;
+          const task = page.render({ canvas, canvasContext: ctx, viewport: renderViewport });
+          renderTasks.push(task);
+          await task.promise;
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : "Failed to render PDF preview";
+        if (!/cancelled/i.test(msg)) {
+          setRenderErr(msg);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const task of renderTasks) {
+        try {
+          task.cancel();
+        } catch {
+          // Ignore already completed render tasks
+        }
+      }
+      if (loadingTask) {
+        void loadingTask.destroy();
+      }
+    };
+  }, [pdfUrl, zoom]);
+
+  // Scroll smoothly to forward-SyncTeX target and show transient highlight box
+  useEffect(() => {
+    if (!highlight) return;
+    setActiveFlash(highlight);
+    const wrapper = wrapperRefs.current.get(highlight.page);
+    const container = scrollRef.current;
+    const size = pageSizes[highlight.page - 1];
+    if (wrapper && container && size) {
+      const targetOffsetInPage = (highlight.yPt / size.heightPt) * wrapper.clientHeight;
+      const top = Math.max(0, wrapper.offsetTop + targetOffsetInPage - container.clientHeight * 0.35);
+      container.scrollTo({ top, behavior: "smooth" });
+    }
+    const timer = window.setTimeout(() => setActiveFlash(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [highlight, pageSizes]);
+
+  if (renderErr) {
+    return (
+      <div className="preview-placeholder">
+        <div className="notice-box notice-error">
+          <h3>PDF Render Error</h3>
+          <p>{renderErr}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="pdf-canvas-shell">
+      <div className="pdf-toolbar">
+        <span className="pdf-page-count">
+          {pageSizes.length} page{pageSizes.length === 1 ? "" : "s"}
+          {synctexAvailable ? " • Click PDF -> Source" : ""}
+        </span>
+        <div className="pdf-zoom-controls">
+          <button
+            type="button"
+            className="file-tree-add-btn"
+            onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+            aria-label="Zoom out PDF"
+          >
+            -
+          </button>
+          <span className="pdf-zoom-label">{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            className="file-tree-add-btn"
+            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+            aria-label="Zoom in PDF"
+          >
+            +
+          </button>
+        </div>
+      </div>
+
+      <div ref={scrollRef} className="pdf-scroll-area" role="region" aria-label="PDF pages">
+        {pageSizes.map((size, idx) => {
+          const pageNum = idx + 1;
+          const flash = activeFlash && activeFlash.page === pageNum ? activeFlash : null;
+          return (
+            <div
+              key={pageNum}
+              data-page={pageNum}
+              ref={(el) => {
+                if (el) wrapperRefs.current.set(pageNum, el);
+                else wrapperRefs.current.delete(pageNum);
+              }}
+              className={`pdf-page-wrapper ${synctexAvailable ? "synctex-clickable" : ""}`}
+              style={{
+                width: `${size.widthPt * zoom}px`,
+                height: `${size.heightPt * zoom}px`,
+              }}
+              onClick={(e) => {
+                if (!synctexAvailable) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const xPt = ((e.clientX - rect.left) / rect.width) * size.widthPt;
+                const yPt = ((e.clientY - rect.top) / rect.height) * size.heightPt;
+                onPageClickRef.current(pageNum, xPt, yPt);
+              }}
+              title={synctexAvailable ? `Page ${pageNum} — click to jump to source` : `Page ${pageNum}`}
+            >
+              <canvas
+                ref={(el) => {
+                  if (el) canvasRefs.current.set(pageNum, el);
+                  else canvasRefs.current.delete(pageNum);
+                }}
+              />
+              {flash && (
+                <div
+                  className="synctex-highlight"
+                  style={{
+                    left: `${(flash.xPt / size.widthPt) * 100}%`,
+                    top: `${(flash.yPt / size.heightPt) * 100}%`,
+                    width: `${Math.max(4, (flash.widthPt / size.widthPt) * 100)}%`,
+                    height: `${Math.max(1.5, (flash.heightPt / size.heightPt) * 100)}%`,
+                  }}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

@@ -21,6 +21,8 @@ interface LatexEditorProps {
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onCompile: () => void;
+  onCursorLineChange?: (line: number) => void;
+  onSyncToPdf?: (line: number) => void;
 }
 
 export function LatexEditor({
@@ -31,11 +33,13 @@ export function LatexEditor({
   onChange,
   onSave,
   onCompile,
+  onCursorLineChange,
+  onSyncToPdf,
 }: LatexEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacksRef = useRef({ onChange, onSave, onCompile });
-  callbacksRef.current = { onChange, onSave, onCompile };
+  const callbacksRef = useRef({ onChange, onSave, onCompile, onCursorLineChange, onSyncToPdf });
+  callbacksRef.current = { onChange, onSave, onCompile, onCursorLineChange, onSyncToPdf };
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -57,6 +61,15 @@ export function LatexEditor({
           return true;
         },
       },
+      {
+        key: "Mod-Shift-j",
+        preventDefault: true,
+        run: (view) => {
+          const line = view.state.doc.lineAt(view.state.selection.main.head).number;
+          callbacksRef.current.onSyncToPdf?.(line);
+          return true;
+        },
+      },
     ]);
 
     const state = EditorState.create({
@@ -74,6 +87,10 @@ export function LatexEditor({
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             callbacksRef.current.onChange(update.state.doc.toString());
+          }
+          if (update.selectionSet || update.docChanged) {
+            const line = update.state.doc.lineAt(update.state.selection.main.head).number;
+            callbacksRef.current.onCursorLineChange?.(line);
           }
         }),
       ],

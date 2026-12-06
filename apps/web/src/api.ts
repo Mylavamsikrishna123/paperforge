@@ -19,7 +19,7 @@ export interface CompileDiagnostic {
 }
 
 export type CompileOutcome =
-  | { ok: true; pdfBlob: Blob; durationMs: number }
+  | { ok: true; pdfBlob: Blob; durationMs: number; synctexAvailable: boolean }
   | {
       ok: false;
       aborted?: boolean;
@@ -125,7 +125,8 @@ export async function compileProject(entry: string, signal?: AbortSignal): Promi
   if (res.ok) {
     const pdfBlob = await res.blob();
     const durationMs = Number(res.headers.get("X-Compile-Duration-Ms") || 0);
-    return { ok: true, pdfBlob, durationMs };
+    const synctexAvailable = res.headers.get("X-SyncTeX-Available") === "1";
+    return { ok: true, pdfBlob, durationMs, synctexAvailable };
   }
 
   const data = await res.json().catch(() => ({}));
@@ -217,4 +218,32 @@ export async function exportProjectZip(): Promise<{ blob: Blob; filename: string
   const disp = res.headers.get("Content-Disposition") || "";
   const fnMatch = /filename="([^"]+)"/.exec(disp);
   return { blob, filename: fnMatch?.[1] || "paperforge-project.zip" };
+}
+
+export type ReverseSyncResponse =
+  | { found: true; file: string; line: number; column: number }
+  | { found: false };
+
+export type ForwardSyncResponse =
+  | { found: true; page: number; file: string; line: number; xPt: number; yPt: number; widthPt: number; heightPt: number }
+  | { found: false };
+
+export async function reverseSynctex(page: number, xPt: number, yPt: number): Promise<ReverseSyncResponse> {
+  const res = await fetch("/api/synctex/reverse", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ page, xPt, yPt }),
+  });
+  if (!res.ok) throw new Error(`SyncTeX reverse lookup failed (${res.status})`);
+  return res.json();
+}
+
+export async function forwardSynctex(file: string, line: number): Promise<ForwardSyncResponse> {
+  const res = await fetch("/api/synctex/forward", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file, line }),
+  });
+  if (!res.ok) throw new Error(`SyncTeX forward lookup failed (${res.status})`);
+  return res.json();
 }

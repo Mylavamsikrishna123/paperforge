@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
+import { forwardSyncLookup, reverseSyncLookup, type SyncTexIndex } from "./synctex.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
 import { ZipFormatError, decodeZip, encodeZip } from "./zip.ts";
 
@@ -196,8 +197,9 @@ export interface PaperForgeServerOptions {
 }
 
 export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
-  const state = {
+  const state: { projectRoot: string; lastSynctex: SyncTexIndex | null } = {
     projectRoot: path.resolve(options.projectRoot),
+    lastSynctex: null,
   };
   const templatesDir = options.templatesDir ? path.resolve(options.templatesDir) : undefined;
   const tectonicBin = options.tectonicBin;
@@ -317,6 +319,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             return;
           }
           state.projectRoot = resolved;
+          state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
           sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files, entryFile });
@@ -404,10 +407,12 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           }
 
           if (result.ok && result.pdf) {
+            state.lastSynctex = result.synctex || null;
             res.writeHead(200, {
               "Content-Type": "application/pdf",
               "Content-Length": String(result.pdf.length),
               "X-Compile-Duration-Ms": String(result.durationMs),
+              "X-SyncTeX-Available": state.lastSynctex ? "1" : "0",
               "Cache-Control": "no-store",
             });
             res.end(result.pdf);
@@ -425,8 +430,33 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
-        if (method === "GET" && pathname === "/api/templates") {
+          if (method === "GET" && pathname === "/api/templates") {
           sendJson(res, 200, { templates: TEMPLATE_CATALOG });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/synctex/reverse") {
+          const body = await readJsonBody(req);
+          const page = Number(body.page || 1);
+          const xPt = Number(body.xPt ?? 0);
+          const yPt = Number(body.yPt ?? 0);
+          if (!Number.isFinite(page) || !Number.isFinite(xPt) || !Number.isFinite(yPt)) {
+            sendJson(res, 400, { error: "Invalid SyncTeX reverse query coordinates." });
+            return;
+          }
+          sendJson(res, 200, reverseSyncLookup(state.lastSynctex, page, xPt, yPt));
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/synctex/forward") {
+          const body = await readJsonBody(req);
+          const file = String(body.file || "");
+          const line = Math.max(1, Number(body.line || 1));
+          if (!file) {
+            sendJson(res, 400, { error: "Provide 'file' and 'line' for SyncTeX forward lookup." });
+            return;
+          }
+          sendJson(res, 200, forwardSyncLookup(state.lastSynctex, file, line));
           return;
         }
 
