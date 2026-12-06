@@ -1,0 +1,187 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { parseTexDiagnostics } from "../src/compiler.ts";
+import { PathSecurityError, safeResolveInside } from "../src/security.ts";
+import { createPaperForgeServer, ensureStarterProject } from "../src/server.ts";
+
+async function withServer(
+  options: Parameters<typeof createPaperForgeServer>[0],
+  fn: (baseUrl: string) => Promise<void>
+): Promise<void> {
+  const srv = createPaperForgeServer(options);
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  assert(addr && typeof addr === "object");
+  try {
+    await fn(`http://127.0.0.1:${addr.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => srv.close((e) => (e ? reject(e) : resolve())));
+  }
+}
+
+test("safeResolveInside rejects traversal and drive prefixes", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "pf-sec-"));
+  try {
+    const valid = await safeResolveInside(root, "sections/intro.tex");
+    assert(valid.startsWith(await fs.realpath(root)));
+
+    await assert.rejects(() => safeResolveInside(root, "../escape.tex"), PathSecurityError);
+    await assert.rejects(() => safeResolveInside(root, "C:\\Windows\\win.ini"), PathSecurityError);
+    await assert.rejects(() => safeResolveInside(root, "/etc/passwd"), PathSecurityError);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parseTexDiagnostics parses Tectonic and classic TeX errors", () => {
+  const tectonicOut = [
+    "note: running xelatex",
+    "error: main.tex:14: Undefined control sequence.",
+    "warning: refs.bib:3: Empty author field",
+  ].join("\n");
+  const d1 = parseTexDiagnostics(tectonicOut, "main.tex");
+  assert.equal(d1.length, 2);
+  assert.deepEqual(d1[0], {
+    file: "main.tex",
+    line: 14,
+    column: 1,
+    severity: "error",
+    message: "Undefined control sequence.",
+  });
+  assert.equal(d1[1].severity, "warning");
+
+  const classicOut = "! Missing $ inserted.\n<inserted text>\nl.27 Let x_i be";
+  const d2 = parseTexDiagnostics(classicOut, "draft.tex");
+  assert.equal(d2.length, 1);
+  assert.equal(d2[0].line, 27);
+  assert(d2[0].message.includes("Missing $ inserted."));
+});
+
+test("server API supports health, open folder, save/read files, and rejects traversal", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-ws-"));
+  const secondDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-ws2-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.writeFile(path.join(secondDir, "paper.tex"), "\\documentclass{article}\\begin{document}Hi\\end{document}", "utf8");
+
+    await withServer({ projectRoot: ws, tectonicBin: "__nonexistent_tectonic_bin__" }, async (baseUrl) => {
+      const hRes = await fetch(`${baseUrl}/api/health`);
+      assert.equal(hRes.status, 200);
+      const h = await hRes.json();
+      assert.equal(h.ok, true);
+      assert.equal(h.tectonic.available, false);
+
+      // List & read starter files
+      const fRes = await fetch(`${baseUrl}/api/project/files`);
+      const fData = await fRes.json();
+      assert(fData.files.includes("main.tex"));
+      assert(fData.files.includes("references.bib"));
+
+      // Save updated file
+      const putRes = await fetch(`${baseUrl}/api/project/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "chapters/ch1.tex", content: "\\section{One}\nHello." }),
+      });
+      assert.equal(putRes.status, 200);
+
+      const getRes = await fetch(`${baseUrl}/api/project/file?path=chapters/ch1.tex`);
+      assert.equal(getRes.status, 200);
+      assert.equal((await getRes.json()).content, "\\section{One}\nHello.");
+
+      // Traversal rejected with 403
+      const travRes = await fetch(`${baseUrl}/api/project/file?path=../secret.txt`);
+      assert.equal(travRes.status, 403);
+
+      // Untrusted Origin rejected with 403
+      const badOriginRes = await fetch(`${baseUrl}/api/health`, {
+        headers: { Origin: "https://evil.example" },
+      });
+      assert.equal(badOriginRes.status, 403);
+
+      // Missing tectonic returns 503 JSON cleanly
+      const compRes = await fetch(`${baseUrl}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "main.tex" }),
+      });
+      assert.equal(compRes.status, 503);
+      assert.equal((await compRes.json()).missingBinary, "tectonic");
+
+      // Open another folder
+      const openRes = await fetch(`${baseUrl}/api/project/open`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: secondDir }),
+      });
+      assert.equal(openRes.status, 200);
+      const opened = await openRes.json();
+      assert(opened.files.includes("paper.tex"));
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+    await fs.rm(secondDir, { recursive: true, force: true });
+  }
+});
+
+test("compile endpoint returns PDF on success and structured diagnostics on failure", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-comp-"));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-bin-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.writeFile(path.join(ws, "broken.tex"), "\\documentclass{article}\\begin{document}\\badcmd\\end{document}", "utf8");
+
+    // Cross-platform mock tectonic shim driven by Node
+    const scriptPath = path.join(binDir, "fake-tectonic.mjs");
+    await fs.writeFile(
+      scriptPath,
+      [
+        'import fs from "node:fs";',
+        'import path from "node:path";',
+        'const args = process.argv.slice(2);',
+        'const outIdx = args.indexOf("--outdir");',
+        'const outDir = outIdx >= 0 ? args[outIdx + 1] : ".";',
+        'const entry = args[args.length - 1];',
+        'if (entry.endsWith("broken.tex")) {',
+        '  console.error("error: broken.tex:1: Undefined control sequence.");',
+        '  process.exit(1);',
+        '}',
+        'const pdfName = path.basename(entry, path.extname(entry)) + ".pdf";',
+        'fs.writeFileSync(path.join(outDir, pdfName), "%PDF-1.4\\n%fake\\n");',
+      ].join("\n"),
+      "utf8"
+    );
+
+    await withServer(
+      { projectRoot: ws, tectonicBin: process.execPath, tectonicPrefixArgs: [scriptPath] },
+      async (baseUrl) => {
+      const okRes = await fetch(`${baseUrl}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "main.tex" }),
+      });
+      assert.equal(okRes.status, 200);
+      assert.equal(okRes.headers.get("content-type"), "application/pdf");
+      const pdfBytes = Buffer.from(await okRes.arrayBuffer());
+      assert(pdfBytes.toString("utf8").startsWith("%PDF-1.4"));
+
+      const errRes = await fetch(`${baseUrl}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "broken.tex" }),
+      });
+      assert.equal(errRes.status, 422);
+      const errBody = await errRes.json();
+      assert.equal(errBody.ok, false);
+      assert.equal(errBody.diagnostics[0].file, "broken.tex");
+      assert.equal(errBody.diagnostics[0].line, 1);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+    await fs.rm(binDir, { recursive: true, force: true });
+  }
+});

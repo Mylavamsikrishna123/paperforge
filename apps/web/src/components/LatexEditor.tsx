@@ -1,0 +1,116 @@
+import { useEffect, useRef } from "react";
+import { EditorState } from "@codemirror/state";
+import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { stex } from "@codemirror/legacy-modes/mode/stex";
+import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import type { CompileDiagnostic } from "../api";
+
+interface LatexEditorProps {
+  filePath: string;
+  value: string;
+  diagnostics: CompileDiagnostic[];
+  onChange: (nextValue: string) => void;
+  onSave: () => void;
+  onCompile: () => void;
+}
+
+export function LatexEditor({
+  filePath,
+  value,
+  diagnostics,
+  onChange,
+  onSave,
+  onCompile,
+}: LatexEditorProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const callbacksRef = useRef({ onChange, onSave, onCompile });
+  callbacksRef.current = { onChange, onSave, onCompile };
+
+  useEffect(() => {
+    if (!hostRef.current) return;
+
+    const saveCompileKeymap = keymap.of([
+      {
+        key: "Mod-s",
+        preventDefault: true,
+        run: () => {
+          callbacksRef.current.onSave();
+          return true;
+        },
+      },
+      {
+        key: "Mod-Enter",
+        preventDefault: true,
+        run: () => {
+          callbacksRef.current.onCompile();
+          return true;
+        },
+      },
+    ]);
+
+    const state = EditorState.create({
+      doc: value,
+      extensions: [
+        lineNumbers(),
+        highlightActiveLine(),
+        history(),
+        lintGutter(),
+        StreamLanguage.define(stex),
+        syntaxHighlighting(defaultHighlightStyle),
+        saveCompileKeymap,
+        keymap.of([...defaultKeymap, ...historyKeymap]),
+        EditorView.lineWrapping,
+        EditorView.updateListener.of((update) => {
+          if (update.docChanged) {
+            callbacksRef.current.onChange(update.state.doc.toString());
+          }
+        }),
+      ],
+    });
+
+    const view = new EditorView({ state, parent: hostRef.current });
+    viewRef.current = view;
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, [filePath]);
+
+  // Keep editor doc synchronized when switching files or loading from disk
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (current !== value) {
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: value },
+      });
+    }
+  }, [value]);
+
+  // Map compile errors inline via CodeMirror lint diagnostics
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const doc = view.state.doc;
+    const cmDiagnostics: Diagnostic[] = diagnostics
+      .filter((d) => !d.file || filePath.endsWith(d.file) || d.file.endsWith(filePath))
+      .map((d) => {
+        const clampedLine = Math.min(Math.max(1, d.line), doc.lines);
+        const lineInfo = doc.line(clampedLine);
+        return {
+          from: lineInfo.from,
+          to: Math.max(lineInfo.from + 1, lineInfo.to),
+          severity: d.severity,
+          message: d.message,
+        };
+      });
+    view.dispatch(setDiagnostics(view.state, cmDiagnostics));
+  }, [diagnostics, filePath, value]);
+
+  return <div ref={hostRef} className="cm-host" aria-label="LaTeX CodeMirror editor" />;
+}

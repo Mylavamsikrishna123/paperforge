@@ -1,0 +1,301 @@
+import fs from "node:fs/promises";
+import http from "node:http";
+import path from "node:path";
+import { compileLatexProject, probeBinary } from "./compiler.ts";
+import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
+
+const MAX_JSON_BYTES = 5 * 1024 * 1024;
+const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
+const EDITABLE_EXTS = new Set([".tex", ".bib", ".sty", ".cls", ".md", ".txt"]);
+
+const DEFAULT_MAIN_TEX = String.raw`\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+
+\title{Local-First Scientific Writing with PaperForge}
+\author{Your Name}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Write LaTeX cleanly in your local project folder, compile to PDF via Tectonic on save, and keep every revision under Git.
+\end{abstract}
+
+\section{Introduction}
+Edit this manuscript on the left and press \texttt{Ctrl+S} (or click \textbf{Compile}) to refresh the compiled PDF on the right.
+
+\begin{equation}
+  \mathcal{L}(\theta) = \frac{1}{N}\sum_{i=1}^{N} \| f_\theta(x_i) - y_i \|_2^2
+\end{equation}
+
+\section{References Example}
+See Section~\ref{sec:next} or add citations in \texttt{references.bib} \cite{knuth1984}.
+
+\section{Next Steps}\label{sec:next}
+Export cleanly to Word (\texttt{.docx}) via Pandoc in Week 2.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}
+`;
+
+const DEFAULT_BIB = String.raw`@book{knuth1984,
+  author    = {Donald E. Knuth},
+  title     = {The TeXbook},
+  publisher = {Addison-Wesley},
+  year      = {1984}
+}
+`;
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".pdf": "application/pdf",
+};
+
+export async function ensureStarterProject(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true });
+  const entries = await fs.readdir(dir);
+  if (entries.length === 0) {
+    await fs.writeFile(path.join(dir, "main.tex"), DEFAULT_MAIN_TEX, "utf8");
+    await fs.writeFile(path.join(dir, "references.bib"), DEFAULT_BIB, "utf8");
+  }
+}
+
+async function listProjectFiles(rootDir: string, relDir = ""): Promise<string[]> {
+  const dirPath = relDir ? path.join(rootDir, relDir) : rootDir;
+  const entries = await fs.readdir(dirPath, { withFileTypes: true });
+  const files: string[] = [];
+
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
+    const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...(await listProjectFiles(rootDir, rel)));
+    } else if (entry.isFile() && EDITABLE_EXTS.has(path.extname(entry.name).toLowerCase())) {
+      files.push(rel);
+    }
+  }
+  return files.sort((a, b) => (a === "main.tex" ? -1 : b === "main.tex" ? 1 : a.localeCompare(b)));
+}
+
+async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_JSON_BYTES) {
+      throw new BodyLimitError(`Request exceeds ${MAX_JSON_BYTES} bytes`);
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  const parsed = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new BadRequestError("JSON payload must be an object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+class BadRequestError extends Error {
+  readonly status = 400;
+}
+
+class BodyLimitError extends Error {
+  readonly status = 413;
+}
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  const data = Buffer.from(JSON.stringify(payload), "utf8");
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(data.length),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(data);
+}
+
+export interface PaperForgeServerOptions {
+  projectRoot: string;
+  staticDir?: string;
+  tectonicBin?: string;
+  tectonicPrefixArgs?: string[];
+  pandocBin?: string;
+}
+
+export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
+  const state = {
+    projectRoot: path.resolve(options.projectRoot),
+  };
+  const tectonicBin = options.tectonicBin || "tectonic";
+  const tectonicPrefixArgs = options.tectonicPrefixArgs || [];
+  const pandocBin = options.pandocBin || "pandoc";
+
+  return http.createServer(async (req, res) => {
+    const method = (req.method || "GET").toUpperCase();
+    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = reqUrl.pathname;
+
+    try {
+      if (pathname.startsWith("/api/")) {
+        if (!isLoopbackRequest(req.headers.host, req.headers.origin)) {
+          sendJson(res, 403, { error: "Only loopback Host/Origin requests are permitted." });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/health") {
+          const [tectonic, pandoc] = await Promise.all([
+            probeBinary(tectonicBin),
+            probeBinary(pandocBin),
+          ]);
+          sendJson(res, 200, {
+            ok: true,
+            projectRoot: state.projectRoot,
+            tectonic,
+            pandoc,
+          });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/project/files") {
+          const files = await listProjectFiles(state.projectRoot);
+          sendJson(res, 200, { projectRoot: state.projectRoot, files });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/project/file") {
+          const relPath = reqUrl.searchParams.get("path") || "";
+          const absPath = await safeResolveInside(state.projectRoot, relPath);
+          const content = await fs.readFile(absPath, "utf8");
+          sendJson(res, 200, { path: relPath, content });
+          return;
+        }
+
+        if (method === "PUT" && pathname === "/api/project/file") {
+          const body = await readJsonBody(req);
+          const relPath = String(body.path || "");
+          if (typeof body.content !== "string") {
+            sendJson(res, 400, { error: "Missing string 'content' field." });
+            return;
+          }
+          const absPath = await safeResolveInside(state.projectRoot, relPath);
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, body.content, "utf8");
+          const files = await listProjectFiles(state.projectRoot);
+          sendJson(res, 200, { ok: true, path: relPath, files });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/project/open") {
+          const body = await readJsonBody(req);
+          const rawDir = String(body.path || "").trim();
+          if (!rawDir) {
+            sendJson(res, 400, { error: "Provide a directory 'path' to open." });
+            return;
+          }
+          const resolved = path.resolve(rawDir);
+          const st = await fs.stat(resolved);
+          if (!st.isDirectory()) {
+            sendJson(res, 400, { error: `Not a directory: ${resolved}` });
+            return;
+          }
+          state.projectRoot = resolved;
+          const files = await listProjectFiles(state.projectRoot);
+          sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/compile") {
+          const body = await readJsonBody(req);
+          const files = await listProjectFiles(state.projectRoot);
+          const defaultEntry = files.find((f) => f === "main.tex") || files.find((f) => f.endsWith(".tex")) || "main.tex";
+          const entry = String(body.entry || defaultEntry);
+
+          const result = await compileLatexProject({
+            projectRoot: state.projectRoot,
+            entryFile: entry,
+            tectonicBin,
+            tectonicPrefixArgs,
+          });
+
+          if (result.ok && result.pdf) {
+            res.writeHead(200, {
+              "Content-Type": "application/pdf",
+              "Content-Length": String(result.pdf.length),
+              "X-Compile-Duration-Ms": String(result.durationMs),
+              "Cache-Control": "no-store",
+            });
+            res.end(result.pdf);
+            return;
+          }
+
+          const status = result.missingBinary ? 503 : 422;
+          sendJson(res, status, {
+            ok: false,
+            missingBinary: result.missingBinary || null,
+            durationMs: result.durationMs,
+            diagnostics: result.diagnostics,
+            log: result.log,
+          });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/export-docx") {
+          const pandocStatus = await probeBinary(pandocBin);
+          sendJson(res, pandocStatus.available ? 501 : 503, {
+            ok: false,
+            missingBinary: pandocStatus.available ? null : "pandoc",
+            error: pandocStatus.available
+              ? "DOCX export endpoint is scheduled for Week 2."
+              : "Pandoc is not installed or not on PATH.",
+          });
+          return;
+        }
+
+        sendJson(res, 404, { error: `Unknown API route: ${pathname}` });
+        return;
+      }
+
+      // Optional static build serving for production/Docker bundle
+      if (options.staticDir && method === "GET") {
+        const target = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        const absStatic = await safeResolveInside(options.staticDir, target);
+        const content = await fs.readFile(absStatic);
+        const ext = path.extname(absStatic).toLowerCase();
+        res.writeHead(200, {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "Content-Length": String(content.length),
+          "Cache-Control": "no-store",
+        });
+        res.end(content);
+        return;
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+    } catch (err) {
+      if (err instanceof PathSecurityError || err instanceof BadRequestError || err instanceof BodyLimitError) {
+        sendJson(res, err.status, { error: err.message });
+        return;
+      }
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        sendJson(res, 404, { error: "Requested file or directory not found." });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        sendJson(res, 400, { error: "Malformed JSON request body." });
+        return;
+      }
+      sendJson(res, 500, { error: err instanceof Error ? err.message : "Internal server error" });
+    }
+  });
+}

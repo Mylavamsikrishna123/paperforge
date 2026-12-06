@@ -21,6 +21,22 @@ See [docs/spec.md](docs/spec.md) for the complete scope, API contract, and non-g
 - **Storage:** Plain files in a local project folder + Git
 - **Packaging:** Docker (`docker compose up`)
 
+## Quick Start (Local Dev)
+
+Requires **Node.js 22+ / 24+** (`tectonic` optional until compiling PDFs locally).
+
+```bash
+npm install
+npm run dev      # starts local server (127.0.0.1:4311) + Vite UI (127.0.0.1:5173)
+```
+
+Run tests and production build:
+
+```bash
+npm test
+npm run build
+```
+
 ## Roadmap
 
 - **Week 1 (Skeleton):** Repo, spec, editor pane, compile button, PDF preview, auto-compile on save with inline errors, local folder open/save.
