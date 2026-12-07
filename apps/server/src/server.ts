@@ -2,6 +2,14 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
+import {
+  GitInputError,
+  commitProjectChanges,
+  ensureProjectGitRepo,
+  getCommitDiff,
+  getGitStatus,
+  restoreCommitVersion,
+} from "./git.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
 import { forwardSyncLookup, reverseSyncLookup, type SyncTexIndex } from "./synctex.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
@@ -70,6 +78,7 @@ export async function ensureStarterProject(dir: string): Promise<void> {
   if (entries.length === 0) {
     await fs.writeFile(path.join(dir, "main.tex"), DEFAULT_MAIN_TEX, "utf8");
     await fs.writeFile(path.join(dir, "references.bib"), DEFAULT_BIB, "utf8");
+    await ensureProjectGitRepo(dir).catch(() => false);
   }
 }
 
@@ -524,6 +533,49 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
+        if (method === "GET" && pathname === "/api/git/status") {
+          sendJson(res, 200, await getGitStatus(state.projectRoot));
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/init") {
+          const initialized = await ensureProjectGitRepo(state.projectRoot);
+          if (!initialized) {
+            sendJson(res, 503, { error: "Git binary is not installed on PATH." });
+            return;
+          }
+          sendJson(res, 200, { ok: true, status: await getGitStatus(state.projectRoot) });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/commit") {
+          const body = await readJsonBody(req);
+          const message = String(body.message || "");
+          const committed = await commitProjectChanges(state.projectRoot, message);
+          const status = await getGitStatus(state.projectRoot);
+          sendJson(res, 200, { ok: true, ...committed, status });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/git/diff") {
+          const hash = reqUrl.searchParams.get("hash") || "";
+          const diff = await getCommitDiff(state.projectRoot, hash);
+          sendJson(res, 200, { hash, diff });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/restore") {
+          const body = await readJsonBody(req);
+          const hash = String(body.hash || "");
+          await restoreCommitVersion(state.projectRoot, hash);
+          state.lastSynctex = null;
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          const status = await getGitStatus(state.projectRoot);
+          sendJson(res, 200, { ok: true, hash, files, entryFile, status });
+          return;
+        }
+
         sendJson(res, 404, { error: `Unknown API route: ${pathname}` });
         return;
       }
@@ -549,7 +601,8 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         err instanceof PathSecurityError ||
         err instanceof BadRequestError ||
         err instanceof BodyLimitError ||
-        err instanceof ZipFormatError
+        err instanceof ZipFormatError ||
+        err instanceof GitInputError
       ) {
         sendJson(res, err.status, { error: err.message });
         return;

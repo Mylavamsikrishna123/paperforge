@@ -805,3 +805,98 @@ test("File API handles edge cases: directory read 400, missing read 404, ADS col
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("Git API initializes new projects, commits changes, shows diffs, and restores old versions cleanly", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-git-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.access(path.join(ws, ".git"));
+    await fs.access(path.join(ws, ".gitignore"));
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      const s0Res = await fetch(`${base}/api/git/status`);
+      assert.equal(s0Res.status, 200);
+      const s0 = (await s0Res.json()) as {
+        available: boolean;
+        isRepo: boolean;
+        changedFiles: Array<{ path: string }>;
+        commits: Array<{ hash: string; message: string }>;
+      };
+      assert.equal(s0.available, true);
+      assert.equal(s0.isRepo, true);
+      assert(s0.changedFiles.length >= 1);
+
+      // Empty commit message rejected with 400
+      const emptyCommit = await fetch(`${base}/api/git/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "   " }),
+      });
+      assert.equal(emptyCommit.status, 400);
+
+      // Commit v1
+      const c1Res = await fetch(`${base}/api/git/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Initial draft v1" }),
+      });
+      assert.equal(c1Res.status, 200);
+      const c1 = (await c1Res.json()) as { committed: boolean; hash: string };
+      assert.equal(c1.committed, true);
+      const v1Content = await fs.readFile(path.join(ws, "main.tex"), "utf8");
+
+      // Edit main.tex and add a split file, then commit v2
+      await fetch(`${base}/api/project/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "main.tex", content: "\\documentclass{article}\\begin{document}V2 Body\\end{document}\n" }),
+      });
+      await fetch(`${base}/api/project/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "sections/extra.tex", content: "\\section{Extra}\n" }),
+      });
+      const c2Res = await fetch(`${base}/api/git/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Add extra section in v2" }),
+      });
+      assert.equal(c2Res.status, 200);
+      const c2 = (await c2Res.json()) as { committed: boolean; hash: string; status: { commits: Array<{ hash: string; message: string }> } };
+      assert.equal(c2.committed, true);
+      assert.equal(c2.status.commits.length, 2);
+
+      // Diff view for v2 contains added Extra section
+      const diffRes = await fetch(`${base}/api/git/diff?hash=${c2.hash}`);
+      assert.equal(diffRes.status, 200);
+      const diffData = (await diffRes.json()) as { diff: string };
+      assert(diffData.diff.includes("V2 Body"));
+      assert(diffData.diff.includes("sections/extra.tex"));
+
+      // Invalid commit hash rejected with 400 on diff & restore
+      const badDiff = await fetch(`${base}/api/git/diff?hash=--bad-ref`);
+      assert.equal(badDiff.status, 400);
+      const badRestore = await fetch(`${base}/api/git/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hash: "HEAD;rm -rf /" }),
+      });
+      assert.equal(badRestore.status, 400);
+
+      // Restore v1 cleanly and verify extra.tex removed + main.tex restored
+      const restRes = await fetch(`${base}/api/git/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hash: c1.hash }),
+      });
+      assert.equal(restRes.status, 200);
+      const restored = (await restRes.json()) as { files: string[]; status: { branch: string } };
+      const restoredMain = (await fs.readFile(path.join(ws, "main.tex"), "utf8")).replace(/\r\n/g, "\n");
+      assert.equal(restoredMain, v1Content.replace(/\r\n/g, "\n"));
+      assert(!restored.files.includes("sections/extra.tex"));
+      assert.notEqual(restored.status.branch, "HEAD");
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

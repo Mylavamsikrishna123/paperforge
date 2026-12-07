@@ -247,3 +247,69 @@ export async function forwardSynctex(file: string, line: number): Promise<Forwar
   if (!res.ok) throw new Error(`SyncTeX forward lookup failed (${res.status})`);
   return res.json();
 }
+
+export interface GitChangedFile {
+  path: string;
+  status: string;
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  shortHash: string;
+  message: string;
+  date: string;
+}
+
+export interface GitStatusReport {
+  available: boolean;
+  isRepo: boolean;
+  branch: string | null;
+  changedFiles: GitChangedFile[];
+  commits: GitCommitInfo[];
+}
+
+export async function fetchGitStatus(): Promise<GitStatusReport> {
+  const res = await fetch("/api/git/status");
+  if (!res.ok) throw new Error(`Failed to fetch Git status (${res.status})`);
+  return res.json();
+}
+
+export async function initGitRepo(): Promise<{ ok: boolean; status: GitStatusReport }> {
+  const res = await fetch("/api/git/init", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to initialize Git repository");
+  return data;
+}
+
+export async function commitGitChanges(
+  message: string
+): Promise<{ ok: boolean; committed: boolean; hash?: string; message: string; reason?: string; status: GitStatusReport }> {
+  const res = await fetch("/api/git/commit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Git commit failed");
+  return data;
+}
+
+export async function fetchGitDiff(hash: string): Promise<{ hash: string; diff: string }> {
+  const res = await fetch(`/api/git/diff?hash=${encodeURIComponent(hash)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to load commit diff");
+  return data;
+}
+
+export async function restoreGitCommit(
+  hash: string
+): Promise<{ ok: boolean; hash: string; files: string[]; entryFile: string | null; status: GitStatusReport }> {
+  const res = await fetch("/api/git/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hash }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to restore commit");
+  return data;
+}

@@ -5,6 +5,7 @@ import {
   deleteProjectFile,
   exportDocx,
   exportProjectZip,
+  fetchGitStatus,
   fetchHealth,
   fetchTemplates,
   forwardSynctex,
@@ -16,10 +17,12 @@ import {
   reverseSynctex,
   saveFile,
   type CompileDiagnostic,
+  type GitStatusReport,
   type HealthResponse,
   type TemplateInfo,
 } from "./api";
 import { FileTree } from "./components/FileTree";
+import { GitModal } from "./components/GitModal";
 import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
 import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
 
@@ -48,6 +51,8 @@ export function App() {
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [overwriteTemplate, setOverwriteTemplate] = useState(true);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
+  const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState(true);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
@@ -162,6 +167,7 @@ export function App() {
       setSavedContent(textToSave);
       setFiles(saved.files);
       setEntryFile(saved.entryFile);
+      void fetchGitStatus().then(setGitStatus).catch(() => {});
       await runCompile();
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Save failed");
@@ -196,10 +202,16 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [h, listing, tpls] = await Promise.all([fetchHealth(), listFiles(), fetchTemplates()]);
+        const [h, listing, tpls, gs] = await Promise.all([
+          fetchHealth(),
+          listFiles(),
+          fetchTemplates(),
+          fetchGitStatus().catch(() => null),
+        ]);
         if (!active) return;
         setHealth(h);
         setTemplates(tpls);
+        if (gs) setGitStatus(gs);
         setProjectRoot(listing.projectRoot);
         setFolderInput(listing.projectRoot);
         setFiles(listing.files);
@@ -247,6 +259,7 @@ export function App() {
       setFiles(res.files);
       setEntryFile(res.entryFile);
       setFolderModalOpen(false);
+      void fetchGitStatus().then(setGitStatus).catch(() => {});
       const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first, true);
@@ -268,6 +281,7 @@ export function App() {
       setFiles(res.files);
       setEntryFile(res.entryFile);
       setTemplateModalOpen(false);
+      void fetchGitStatus().then(setGitStatus).catch(() => {});
       const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first, true);
@@ -547,6 +561,19 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
+            onClick={() => {
+              void fetchGitStatus().then(setGitStatus).catch(() => {});
+              setGitModalOpen(true);
+            }}
+            title="Git commit, history, diff & version restore"
+          >
+            {gitStatus?.isRepo && gitStatus.changedFiles.length > 0
+              ? `Git (${gitStatus.changedFiles.length})`
+              : "Git"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={handleExportDocx}
             disabled={exporting || !activeFile}
             title="Convert LaTeX to Word (.docx) via Pandoc"
@@ -810,6 +837,40 @@ export function App() {
           </div>
         </div>
       )}
+
+      <GitModal
+        open={gitModalOpen}
+        gitStatus={gitStatus}
+        onClose={() => setGitModalOpen(false)}
+        onBeforeCommitSave={async () => {
+          if (dirty && activeFile) {
+            const textToSave = latestContentRef.current;
+            const saved = await saveFile(activeFile, textToSave);
+            setSavedContent(textToSave);
+            setFiles(saved.files);
+            setEntryFile(saved.entryFile);
+          }
+        }}
+        onStatusUpdated={(nextStatus) => setGitStatus(nextStatus)}
+        onRestored={async (res) => {
+          resetCompileState();
+          setFiles(res.files);
+          setEntryFile(res.entryFile);
+          setGitStatus(res.status);
+          const next = res.files.includes(activeFile) ? activeFile : res.entryFile || res.files[0];
+          if (next) {
+            await loadFileIntoEditor(next, true);
+            if (health?.tectonic.available) {
+              void runCompile(res.entryFile || next);
+            }
+          } else {
+            setActiveFile("");
+            setContent("");
+            setSavedContent("");
+          }
+          setStatusMsg(`Restored commit ${res.hash.slice(0, 7)}`);
+        }}
+      />
     </div>
   );
 }
