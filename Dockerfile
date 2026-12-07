@@ -9,7 +9,7 @@ RUN npm run build
 
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl pandoc \
+    && apt-get install -y --no-install-recommends ca-certificates curl fontconfig git pandoc \
     && rm -rf /var/lib/apt/lists/* \
     && curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh \
     && mv tectonic /usr/local/bin/tectonic \
@@ -30,5 +30,7 @@ ENV STATIC_DIR=/app/apps/web/dist
 ENV TEMPLATES_DIR=/app/templates
 
 EXPOSE 4311
-VOLUME ["/workspace"]
+VOLUME ["/workspace", "/root/.cache/Tectonic"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD node -e "fetch('http://127.0.0.1:4311/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 CMD ["node", "apps/server/dist/index.js"]

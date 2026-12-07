@@ -6,7 +6,12 @@ services:
       - "127.0.0.1:4311:4311"
     volumes:
       - ./workspace:/workspace
+      - tectonic_cache:/root/.cache/Tectonic
     environment:
       - HOST=0.0.0.0
+      - ALLOW_NON_LOOPBACK=1
       - PORT=4311
       - WORKSPACE_DIR=/workspace
+
+volumes:
+  tectonic_cache:
