@@ -741,3 +741,67 @@ test("SyncTeX API resolves forward & reverse jumps on 14-page manuscript (or mul
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("parseTexDiagnostics handles Windows drive paths, staging normalization, columns, and missing braces", () => {
+  const stageDir = "C:\\Users\\demo\\AppData\\Local\\Temp\\paperforge-tex-abc\\src";
+  const winLog = [
+    "warning: C:\\Users\\demo\\AppData\\Local\\Temp\\paperforge-tex-abc\\src\\sections\\intro.tex:9:3: Underfull \\hbox (badness 10000)",
+    "error: C:\\Users\\demo\\AppData\\Local\\Temp\\paperforge-tex-abc\\src\\main.tex:18:12: Missing } inserted.",
+    "! File ended while scanning use of \\section.",
+    "error: ./refs.bib: Empty bibliography",
+  ].join("\n");
+
+  const diags = parseTexDiagnostics(winLog, "main.tex", stageDir);
+  assert.equal(diags.length, 4);
+  assert.equal(diags[0].severity, "error");
+  assert(diags[0].message.includes("File ended while scanning"));
+  assert.equal(diags[1].severity, "error");
+  assert.equal(diags[1].file, "refs.bib");
+  assert.equal(diags[2].severity, "error");
+  assert.equal(diags[2].file, "main.tex");
+  assert.equal(diags[2].line, 18);
+  assert.equal(diags[2].message, "Missing } inserted.");
+  assert.equal(diags[3].severity, "warning");
+  assert.equal(diags[3].file, "sections/intro.tex");
+  assert.equal(diags[3].line, 9);
+});
+
+test("File API handles edge cases: directory read 400, missing read 404, ADS colon 403, bad PUT payload 400, rename 404", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-file-edge-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.mkdir(path.join(ws, "sections"), { recursive: true });
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      // Directory path read returns 400 instead of 500 EISDIR
+      const dirGet = await fetch(`${base}/api/project/file?path=sections`);
+      assert.equal(dirGet.status, 400);
+
+      // Non-existent file read returns 404
+      const missingGet = await fetch(`${base}/api/project/file?path=sections/nope.tex`);
+      assert.equal(missingGet.status, 404);
+
+      // Colon / Windows ADS escape rejected with 403
+      const adsGet = await fetch(`${base}/api/project/file?path=main.tex::$DATA`);
+      assert.equal(adsGet.status, 403);
+
+      // Malformed PUT content type rejected with 400
+      const badPut = await fetch(`${base}/api/project/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: "main.tex", content: 12345 }),
+      });
+      assert.equal(badPut.status, 400);
+
+      // Rename non-existent source returns 404
+      const renMissing = await fetch(`${base}/api/project/file/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ oldPath: "missing.tex", newPath: "other.tex" }),
+      });
+      assert.equal(renMissing.status, 404);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

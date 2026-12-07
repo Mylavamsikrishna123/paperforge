@@ -243,6 +243,11 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         if (method === "GET" && pathname === "/api/project/file") {
           const relPath = reqUrl.searchParams.get("path") || "";
           const absPath = await safeResolveInside(state.projectRoot, relPath);
+          const st = await fs.stat(absPath);
+          if (!st.isFile()) {
+            sendJson(res, 400, { error: `Not a regular file: ${relPath}` });
+            return;
+          }
           const content = await fs.readFile(absPath, "utf8");
           sendJson(res, 200, { path: relPath, content });
           return;
@@ -368,6 +373,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             await fs.mkdir(path.dirname(target.absPath), { recursive: true });
             await fs.writeFile(target.absPath, target.data);
           }
+          state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
           sendJson(res, 200, { ok: true, imported: targets.length, files, entryFile });
@@ -430,7 +436,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
-          if (method === "GET" && pathname === "/api/templates") {
+        if (method === "GET" && pathname === "/api/templates") {
           sendJson(res, 200, { templates: TEMPLATE_CATALOG });
           return;
         }
@@ -474,6 +480,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             templateId,
             overwrite,
           });
+          state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
           sendJson(res, 200, { ok: true, ...outcome, files, entryFile });

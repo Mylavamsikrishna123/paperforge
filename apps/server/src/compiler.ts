@@ -99,46 +99,72 @@ function pushUniqueDiagnostic(list: CompileDiagnostic[], diag: CompileDiagnostic
   if (!exists) list.push(diag);
 }
 
+function normalizeDiagnosticFile(rawFile: string, stageDir?: string): string {
+  const cleaned = rawFile.trim().replace(/\\/g, "/");
+  if (stageDir) {
+    const normStage = stageDir.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (cleaned.toLowerCase().startsWith(normStage.toLowerCase() + "/")) {
+      return cleaned.slice(normStage.length + 1);
+    }
+  }
+  return cleaned.replace(/^\.\//, "");
+}
+
 /**
  * Parse Tectonic / TeX CLI output into structured, deduplicated editor diagnostics.
  */
-export function parseTexDiagnostics(logText: string, defaultFile: string): CompileDiagnostic[] {
+export function parseTexDiagnostics(logText: string, defaultFile: string, stageDir?: string): CompileDiagnostic[] {
   const diagnostics: CompileDiagnostic[] = [];
   const lines = logText.split(/\r?\n/);
 
-  const tectonicErrRe = /^(error|warning):\s+([^:\n]+):(\d+):(?:\d+:)?\s*(.+)$/i;
-  const tectonicNoLineRe = /^(error|warning):\s+([^:\n]+\.(?:tex|bib|cls|sty)):\s*(.+)$/i;
+  const tectonicErrRe = /^(error|warning):\s+((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:\d+:)?\s*(.+)$/i;
+  const tectonicNoLineRe = /^(error|warning):\s+((?:[A-Za-z]:)?[^:\n]+\.(?:tex|bib|cls|sty)):\s*(.+)$/i;
   let pendingBangError: string | null = null;
+
+  const flushPendingBang = () => {
+    if (!pendingBangError) return;
+    if (!diagnostics.some((d) => d.message === pendingBangError)) {
+      pushUniqueDiagnostic(diagnostics, {
+        file: defaultFile,
+        line: 1,
+        column: 1,
+        severity: "error",
+        message: pendingBangError,
+      });
+    }
+    pendingBangError = null;
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
     const tm = tectonicErrRe.exec(line);
     if (tm) {
+      flushPendingBang();
       pushUniqueDiagnostic(diagnostics, {
-        file: tm[2].trim(),
+        file: normalizeDiagnosticFile(tm[2], stageDir),
         line: Math.max(1, Number(tm[3]) || 1),
         column: 1,
         severity: tm[1].toLowerCase() === "warning" ? "warning" : "error",
         message: tm[4].trim(),
       });
-      pendingBangError = null;
       continue;
     }
 
     const nlm = tectonicNoLineRe.exec(line);
     if (nlm) {
+      flushPendingBang();
       pushUniqueDiagnostic(diagnostics, {
-        file: nlm[2].trim(),
+        file: normalizeDiagnosticFile(nlm[2], stageDir),
         line: 1,
         column: 1,
         severity: nlm[1].toLowerCase() === "warning" ? "warning" : "error",
         message: nlm[3].trim(),
       });
-      pendingBangError = null;
       continue;
     }
 
     if (line.startsWith("! ")) {
+      flushPendingBang();
       pendingBangError = line.slice(2).trim();
       continue;
     }
@@ -161,15 +187,7 @@ export function parseTexDiagnostics(logText: string, defaultFile: string): Compi
     }
   }
 
-  if (pendingBangError) {
-    pushUniqueDiagnostic(diagnostics, {
-      file: defaultFile,
-      line: 1,
-      column: 1,
-      severity: "error",
-      message: pendingBangError,
-    });
-  }
+  flushPendingBang();
 
   return diagnostics.sort((a, b) => (a.severity === b.severity ? a.line - b.line : a.severity === "error" ? -1 : 1));
 }
@@ -354,7 +372,7 @@ export async function compileLatexProject(options: {
       pdf,
       synctex,
       log,
-      diagnostics: parseTexDiagnostics(log, options.entryFile),
+      diagnostics: parseTexDiagnostics(log, options.entryFile, stageDir),
     };
   } catch (err) {
     const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
@@ -390,7 +408,7 @@ export async function compileLatexProject(options: {
 
     const streams = [nodeErr.stdout, nodeErr.stderr].filter(Boolean).join("\n");
     const log = streams || nodeErr.message || "";
-    const parsed = parseTexDiagnostics(log, options.entryFile);
+    const parsed = parseTexDiagnostics(log, options.entryFile, stageDir);
     return {
       ok: false,
       durationMs,
