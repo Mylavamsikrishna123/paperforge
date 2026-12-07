@@ -11,6 +11,7 @@ workspace/
 *.docx
 !fixtures/**/*.pdf
 !fixtures/**/*.docx
+!templates/reference.docx
 *.aux
 *.bbl
 *.blg

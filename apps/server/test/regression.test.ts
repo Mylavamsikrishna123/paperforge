@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { exportDocxProject, probeBinary } from "../src/compiler.ts";
 import { createPaperForgeServer, ensureStarterProject } from "../src/server.ts";
+import { decodeZip } from "../src/zip.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const FIXTURES_DIR = path.join(REPO_ROOT, "fixtures", "papers");
@@ -144,7 +145,31 @@ test("5-paper regression suite converts via Pandoc (or verifies exact CLI contra
           const bytes = Buffer.from(await expRes.arrayBuffer());
           assert(bytes.subarray(0, 2).toString("utf8") === "PK", `${slug} .docx must be a ZIP container`);
 
-          if (!realPandoc.available) {
+          if (realPandoc.available) {
+            const entries = decodeZip(bytes);
+            const docXml = entries.find((e) => e.name === "word/document.xml")?.data.toString("utf8") || "";
+            const stylesXml = entries.find((e) => e.name === "word/styles.xml")?.data.toString("utf8") || "";
+            const plainText = docXml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+            assert(stylesXml.includes('w:color="1E293B"'), `${slug} should embed templates/reference.docx styles`);
+            if (slug === "01-ieee-systems") {
+              assert(plainText.includes("Krishna"), "IEEE author block missing");
+              assert(plainText.includes("Index Terms:"), "IEEEkeywords missing");
+            } else if (slug === "02-ml-math") {
+              assert(/<m:oMath/.test(docXml), "ML math equations missing native Word OMML");
+              assert(!docXml.includes("&amp;"), "align block leaked literal &amp; into OMML");
+            } else if (slug === "03-springer-lncs") {
+              assert(plainText.includes("Open Science Lab"), "LNCS institute block missing");
+              assert(plainText.includes("Lamport"), "Springer citation missing");
+            } else if (slug === "04-thesis-chapters") {
+              assert(plainText.includes("Prior Work"), "Split chapter \\input missing in DOCX");
+              assert(plainText.includes("Chapter 1"), "Chapter cross-reference missing");
+            } else if (slug === "05-tabular-tikz-limits") {
+              assert(/<w:tbl>/.test(docXml), "Booktabs table missing native Word table");
+              assert(plainText.includes("Table 1:"), "Numbered table caption missing");
+              assert(plainText.includes("Figure 1:"), "Numbered figure caption missing");
+            }
+          } else {
             const meta = JSON.parse(bytes.subarray(4).toString("utf8"));
             assert(meta.args.includes("-f") && meta.args.includes("latex"));
             assert(meta.args.includes("-t") && meta.args.includes("docx"));
@@ -167,5 +192,71 @@ test("5-paper regression suite converts via Pandoc (or verifies exact CLI contra
     }
   } finally {
     await fs.rm(binDir, { recursive: true, force: true });
+  }
+});
+
+test("DOCX fix pass normalizes tabularx, resizebox, eqref/autoref, and embeds local PNG figures", async (t) => {
+  const realPandoc = await probeBinary("pandoc");
+  if (!realPandoc.available) {
+    t.skip("pandoc binary not installed");
+    return;
+  }
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-docx-fix-"));
+  try {
+    const png1x1 = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64"
+    );
+    await fs.writeFile(path.join(ws, "chart.png"), png1x1);
+    await fs.writeFile(
+      path.join(ws, "paper.tex"),
+      [
+        "\\documentclass{article}",
+        "\\usepackage{amsmath,booktabs,tabularx,graphicx}",
+        "\\newcolumntype{Y}{>{\\centering\\arraybackslash}X}",
+        "\\begin{document}",
+        "\\section{Analysis}\\label{sec:an}",
+        "See Equation~\\eqref{eq:first}, \\autoref{tab:res}, and \\cref{fig:plot}.",
+        "\\begin{equation}\\label{eq:first}",
+        "\\mathcal{L} = \\alpha + \\beta",
+        "\\end{equation}",
+        "\\begin{table}[h]",
+        "\\caption{Benchmark}\\label{tab:res}",
+        "\\resizebox{\\textwidth}{!}{",
+        "\\begin{tabularx}{\\textwidth}{lYr}",
+        "\\toprule[1pt]",
+        "Model & Split & Acc \\\\",
+        "\\midrule",
+        "RF & 70/30 & 0.94 \\\\",
+        "\\bottomrule",
+        "\\end{tabularx}",
+        "}",
+        "\\end{table}",
+        "\\begin{figure}[h]",
+        "\\includegraphics[width=0.8\\textwidth]{chart}",
+        "\\caption{Accuracy Curve}\\label{fig:plot}",
+        "\\end{figure}",
+        "\\end{document}",
+      ].join("\n"),
+      "utf8"
+    );
+
+    const res = await exportDocxProject({ projectRoot: ws, entryFile: "paper.tex" });
+    assert.equal(res.ok, true);
+    assert(res.docx);
+    const entries = decodeZip(res.docx);
+    const docXml = entries.find((e) => e.name === "word/document.xml")?.data.toString("utf8") || "";
+    const plain = docXml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+    assert(/<m:oMath/.test(docXml), "Expected native OMML equation");
+    assert(/<w:tbl>/.test(docXml), "Expected native Word table from resized tabularx");
+    assert(entries.some((e) => e.name.startsWith("word/media/")), "Expected embedded chart.png in word/media/");
+    assert(plain.includes("(1)"), "Expected \\eqref{eq:first} to resolve to (1)");
+    assert(plain.includes("Table 1"), "Expected \\autoref{tab:res} to resolve to Table 1");
+    assert(plain.includes("Figure 1"), "Expected \\cref{fig:plot} to resolve to Figure 1");
+    assert(plain.includes("Accuracy Curve"), "Expected figure caption");
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

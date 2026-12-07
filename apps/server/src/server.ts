@@ -498,6 +498,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             entryFile: entry,
             pandocBin,
             pandocPrefixArgs,
+            referenceDocxPath: templatesDir ? path.join(templatesDir, "reference.docx") : undefined,
           });
 
           if (result.ok && result.docx) {

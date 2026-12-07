@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
+import { prepareLatexForDocx } from "./docxPrep.ts";
 import { safeResolveInside } from "./security.ts";
 import { parseSyncTexContent, type SyncTexIndex } from "./synctex.ts";
 
@@ -271,8 +272,12 @@ async function stageProjectDirectory(
   sourceDir: string,
   destDir: string,
   relDir = "",
-  state: { bytes: number; diagnostics: CompileDiagnostic[] } = { bytes: 0, diagnostics: [] }
-): Promise<{ bytes: number; diagnostics: CompileDiagnostic[] }> {
+  state: { bytes: number; diagnostics: CompileDiagnostic[]; files: string[] } = {
+    bytes: 0,
+    diagnostics: [],
+    files: [],
+  }
+): Promise<{ bytes: number; diagnostics: CompileDiagnostic[]; files: string[] }> {
   const curSrc = relDir ? path.join(sourceDir, relDir) : sourceDir;
   const entries = await fs.readdir(curSrc, { withFileTypes: true });
   await fs.mkdir(relDir ? path.join(destDir, relDir) : destDir, { recursive: true });
@@ -296,6 +301,7 @@ async function stageProjectDirectory(
         state.diagnostics.push(...scanTexSecurity(rel, data.toString("utf8")));
       }
       await fs.writeFile(dstPath, data);
+      state.files.push(rel);
     }
   }
   return state;
@@ -471,45 +477,64 @@ export async function exportDocxProject(options: {
   entryFile: string;
   pandocBin?: string;
   pandocPrefixArgs?: string[];
+  referenceDocxPath?: string;
   timeoutMs?: number;
 }): Promise<DocxExportResult> {
   const started = Date.now();
   const bin = await resolveExecutable("pandoc", options.pandocBin);
   const prefixArgs = options.pandocPrefixArgs || [];
   const absEntry = await safeResolveInside(options.projectRoot, options.entryFile);
-  const entryText = await fs.readFile(absEntry, "utf8");
-  const secDiagnostics = scanTexSecurity(options.entryFile, entryText);
-  if (secDiagnostics.length > 0) {
-    return {
-      ok: false,
-      durationMs: Date.now() - started,
-      log: secDiagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`).join("\n"),
-    };
-  }
-  const outDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-docx-"));
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperforge-docx-"));
+  const stageDir = path.join(workDir, "src");
+  const outDir = path.join(workDir, "out");
+  await fs.mkdir(outDir, { recursive: true });
+
   const stem = path.basename(absEntry, path.extname(absEntry));
   const outDocx = path.join(outDir, `${stem}.docx`);
 
   try {
+    const staged = await stageProjectDirectory(options.projectRoot, stageDir);
+    if (staged.diagnostics.length > 0) {
+      return {
+        ok: false,
+        durationMs: Date.now() - started,
+        log: staged.diagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`).join("\n"),
+      };
+    }
+
+    const preparedEntryPath = await prepareLatexForDocx(stageDir, options.entryFile, staged.files);
+    const preparedText = await fs.readFile(preparedEntryPath, "utf8");
+    const hasEmbeddableImages = staged.files.some((f) => /\.(?:png|jpe?g|gif|webp)$/i.test(f));
+
     const args = [
       ...prefixArgs,
-      absEntry,
+      preparedEntryPath,
       "-f",
       "latex",
       "-t",
       "docx",
-      "--sandbox",
-      `--resource-path=${options.projectRoot}`,
+      ...(hasEmbeddableImages ? [] : ["--sandbox"]),
+      `--resource-path=${stageDir}`,
       "-o",
       outDocx,
     ];
-    const absBib = await resolveBibliographyPath(options.projectRoot, entryText);
+
+    const defaultRefDoc =
+      options.referenceDocxPath || path.resolve(import.meta.dirname, "../../../templates/reference.docx");
+    try {
+      await fs.access(defaultRefDoc);
+      args.push(`--reference-doc=${defaultRefDoc}`);
+    } catch {
+      // Fall back to Pandoc default reference template if missing
+    }
+
+    const absBib = await resolveBibliographyPath(stageDir, preparedText);
     if (absBib) {
       args.push("--citeproc", `--bibliography=${absBib}`);
     }
 
     const { stdout, stderr } = await execFileAsync(bin, args, {
-      cwd: options.projectRoot,
+      cwd: stageDir,
       timeout: options.timeoutMs ?? 30_000,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
@@ -539,6 +564,6 @@ export async function exportDocxProject(options: {
       log: [nodeErr.stderr, nodeErr.stdout, nodeErr.message].filter(Boolean).join("\n"),
     };
   } finally {
-    await fs.rm(outDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 }).catch(() => {});
   }
 }
