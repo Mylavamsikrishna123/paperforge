@@ -3,8 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { exportDocxProject, probeBinary } from "../src/compiler.ts";
-import { createPaperForgeServer, ensureStarterProject } from "../src/server.ts";
+import { compileLatexProject, exportDocxProject, probeBinary } from "../src/compiler.ts";
+import { createPaperForgeServer } from "../src/server.ts";
+import { TEMPLATE_CATALOG, applyStarterTemplate } from "../src/templates.ts";
 import { decodeZip } from "../src/zip.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -72,6 +73,38 @@ test("template APIs list IEEE/Springer/Thesis and apply files cleanly", async ()
     });
   } finally {
     await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("all starter templates compile to PDF and export to clean DOCX when binaries exist", async (t) => {
+  const [tec, pan] = await Promise.all([probeBinary("tectonic"), probeBinary("pandoc")]);
+  if (!tec.available && !pan.available) {
+    t.skip("neither tectonic nor pandoc is installed");
+    return;
+  }
+
+  for (const tpl of TEMPLATE_CATALOG) {
+    const ws = await fs.mkdtemp(path.join(os.tmpdir(), `pf-tpl-build-${tpl.id}-`));
+    try {
+      await applyStarterTemplate({
+        templatesDir: TEMPLATES_DIR,
+        projectRoot: ws,
+        templateId: tpl.id,
+        overwrite: true,
+      });
+      if (tec.available) {
+        const comp = await compileLatexProject({ projectRoot: ws, entryFile: "main.tex" });
+        assert.equal(comp.ok, true, `${tpl.id} template failed Tectonic compile: ${comp.log}`);
+        assert(comp.pdf && comp.pdf.subarray(0, 5).toString("utf8") === "%PDF-");
+      }
+      if (pan.available) {
+        const doc = await exportDocxProject({ projectRoot: ws, entryFile: "main.tex" });
+        assert.equal(doc.ok, true, `${tpl.id} template failed Pandoc DOCX export: ${doc.log}`);
+        assert(doc.docx && doc.docx.subarray(0, 2).toString("utf8") === "PK");
+      }
+    } finally {
+      await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   }
 });
 

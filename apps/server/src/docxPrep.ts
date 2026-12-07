@@ -252,9 +252,14 @@ export function normalizeLatexForDocx(rawSource: string, workspaceFiles: string[
   tex = tex.replace(
     /\\begin\{abstract\}([\s\S]*?)\\keywords\{([^}]*)\}([\s\S]*?)\\end\{abstract\}/g,
     (_m, pre: string, kw: string, post: string) => {
-      return `\\begin{abstract}${pre}${post}\\end{abstract}\n\\paragraph*{Keywords:} ${kw.trim()}`;
+      const cleanedKw = kw.replace(/\s*\\and\b\s*/g, ", ").trim();
+      return `\\begin{abstract}${pre}${post}\\end{abstract}\n\\paragraph*{Keywords:} ${cleanedKw}`;
     }
   );
+  tex = tex.replace(/\\keywords\{([^}]*)\}/g, (_m, kw: string) => {
+    const cleanedKw = kw.replace(/\s*\\and\b\s*/g, ", ").trim();
+    return `\\paragraph*{Keywords:} ${cleanedKw}`;
+  });
 
   // 3. Normalize tabularx / tabular* + booktabs optional rule arguments
   tex = tex.replace(
