@@ -46,7 +46,7 @@ test("template APIs list IEEE/Springer/Thesis and apply files cleanly", async ()
       const { templates } = await listRes.json();
       assert.deepEqual(
         templates.map((t: { id: string }) => t.id),
-        ["ieee", "springer", "thesis"]
+        ["ieee", "springer", "thesis", "article"]
       );
 
       // Without overwrite=true, existing main.tex is preserved while missing files copy in

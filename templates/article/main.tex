@@ -1,0 +1,44 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,hyperref}
+
+\title{An Empirical Framework for Reproducible Research Workflows}
+\author{First Author \and Second Author}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Replace this sample abstract with a concise summary of your research question, methodology, and primary findings. Citations~\cite{knuth1984}, cross-references (Section~\ref{sec:method}, Table~\ref{tab:summary}, Equation~\ref{eq:objective}), and exports to PDF and Word (\texttt{.docx}) work out of the box.
+\end{abstract}
+
+\section{Introduction}
+Write your introduction here. All project files live locally under plain Git revision control.
+
+\section{Methodology}\label{sec:method}
+Consider minimizing the regularized objective over $N$ samples:
+\begin{equation}\label{eq:objective}
+  \mathcal{L}(\theta) = \frac{1}{N} \sum_{i=1}^{N} \ell(f_\theta(x_i), y_i) + \lambda \|\theta\|_2^2
+\end{equation}
+
+\begin{table}[htbp]
+\centering
+\caption{Summary of Baseline Conditions}
+\label{tab:summary}
+\begin{tabular}{lcc}
+\toprule
+Method & Latency (ms) & Score \\
+\midrule
+Baseline & 120 & 0.84 \\
+Proposed & 95 & 0.91 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+Summarize key takeaways and future directions cleanly.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

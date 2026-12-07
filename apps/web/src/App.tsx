@@ -285,6 +285,9 @@ export function App() {
       const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first, true);
+        if (first.endsWith(".tex") && health?.tectonic.available) {
+          void runCompile(first);
+        }
       }
       setStatusMsg(`Applied template '${templateId}' (${res.written.length} written, ${res.skipped.length} kept)`);
     } catch (err) {

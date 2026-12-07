@@ -24,6 +24,11 @@ export const TEMPLATE_CATALOG: TemplateInfo[] = [
     name: "Thesis (Multi-Chapter)",
     description: "Single-column report layout with chapters/intro.tex split.",
   },
+  {
+    id: "article",
+    name: "Generic Article",
+    description: "Clean single-column article with abstract, equations, booktabs table, and BibTeX.",
+  },
 ];
 
 async function collectTemplateFiles(baseDir: string, relDir = ""): Promise<string[]> {
