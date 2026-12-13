@@ -900,3 +900,22 @@ test("Git API initializes new projects, commits changes, shows diffs, and restor
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("Static build serving sets JavaScript MIME type for .mjs PDF.js workers", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-stat-ws-"));
+  const statDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-stat-dir-"));
+  try {
+    await ensureStarterProject(ws);
+    await fs.mkdir(path.join(statDir, "assets"), { recursive: true });
+    await fs.writeFile(path.join(statDir, "assets", "pdf.worker.min.mjs"), "export default {};", "utf8");
+
+    await withServer({ projectRoot: ws, staticDir: statDir }, async (base) => {
+      const mjsRes = await fetch(`${base}/assets/pdf.worker.min.mjs`);
+      assert.equal(mjsRes.status, 200);
+      assert.equal(mjsRes.headers.get("content-type"), "application/javascript; charset=utf-8");
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(statDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

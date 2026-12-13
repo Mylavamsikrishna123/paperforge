@@ -1,58 +1,78 @@
 # PaperForge
 
-**A local-first academic writing studio: edit LaTeX on the left, view the compiled PDF on the right, and export `.docx` through Pandoc.**
+**A local-first open-source LaTeX studio built for privacy, speed, and collaborator-friendly `.docx` export.**
 
-Built with plain files in a local folder + Git, a React/CodeMirror 6 editor, a tiny local Node/TypeScript server running [Tectonic](https://tectonic-typesetting.github.io/) and [Pandoc](https://pandoc.org/), and Docker for reproducible one-command setup.
+Write in a crisp CodeMirror 6 workspace on the left, view live **Tectonic** PDF builds on a clickable **PDF.js** canvas with bidirectional **SyncTeX** on the right, export clean Word (`.docx`) drafts through **Pandoc**, migrate **Prism / Overleaf** projects via `.zip`, and commit straight to local **Git**—all stored as plain files in your folder.
 
-## Goals
+![PaperForge workspace demo](docs/demo.gif)
 
-- Write LaTeX in a clean CodeMirror 6 editor with auto-compile on save and inline compile errors.
-- Preview the real compiled PDF side-by-side via Tectonic.
-- Open and save plain `.tex` / `.bib` / asset files directly in a local project folder (Git-friendly).
-- Export `.docx` cleanly via Pandoc, backed by a regression suite of 5 real academic papers.
-- Ship a single `docker compose up` setup alongside native local development.
+---
 
-See [docs/spec.md](docs/spec.md) for the complete scope, API contract, and non-goals, and [CONTEXT.md](CONTEXT.md) for architecture decisions.
+## Why PaperForge?
 
-## Stack
+- **Plain local files + Git:** Your `.tex`, `.bib`, `.cls`, `.sty`, and figure assets live directly on disk—never locked inside a proprietary cloud database. Built-in **Git** panel lets you `git init`, commit with diff previews, and restore old snapshots without a terminal.
+- **Zero-wait writing & live diagnostics:** `1.5s` debounced auto-compile cancels stale builds cleanly, preserves your last good PDF on errors, and shows clickable compiler diagnostics with red editor gutter markers.
+- **Multi-file projects & Prism/Overleaf migration:** Sidebar file tree (`+ New`, rename, 2-click delete), smart `main.tex` entry detection, and one-click `.zip` import/export (automatically unwrapping Overleaf/Prism top-level folders).
+- **Bidirectional SyncTeX:** Click any PDF page in the HiDPI canvas viewer to jump straight to the exact source line, or press `Ctrl+Shift+J` (**Sync -> PDF**) to highlight the matching location in the PDF.
+- **Clean Word (`.docx`) export:** Preprocesses multi-line `align` equations into native Word math (OMML), normalizes `booktabs`/`tabularx`/`\resizebox` tables, resolves `\eqref`/`\autoref`/`\cref` cross-references, embeds local raster figures, and styles documents with [templates/reference.docx](templates/reference.docx).
+- **Locked-down local compiler:** Server binds `127.0.0.1`, disables `\write18` (`--untrusted` + preflight scan), stages compiles in isolated temp folders (`60s` timeout, `50 MB` limits), and rejects path traversal (`../`).
 
-- **Frontend:** React + Vite + TypeScript + CodeMirror 6 (LaTeX mode)
-- **Local Server:** Node + TypeScript invoking `tectonic` (PDF) and `pandoc` (`.docx`)
-- **Storage:** Plain files in a local project folder + Git
-- **Packaging:** Docker (`docker compose up`)
+---
 
-## Quick Start (Docker — Recommended)
+## Quick Start (< 10 Minutes)
 
-Runs PaperForge with **Tectonic** and **Pandoc** preinstalled, mounting `./workspace` as your local project folder:
+### Option 1: Docker Compose (Fastest — Everything Included)
 
 ```bash
+git clone <repo-url> paperforge
+cd paperforge
 docker compose up --build
 ```
 
-Open `http://127.0.0.1:4311` in your browser.
+Open **`http://127.0.0.1:4311`** in your browser. Manuscripts persist in `./workspace` and Tectonic packages cache across restarts.
 
-## Quick Start (Local Dev)
+### Option 2: Native Local Install (Windows, macOS, Linux)
 
-Requires **Node.js 22+ / 24+** (`tectonic` and `pandoc` on `PATH` when compiling/exporting natively):
+Requires **Node.js 22+**, **Git**, **Tectonic** (`0.15+`), and **Pandoc** (`3.1+`). See **[docs/windows-install.md](docs/windows-install.md)** for a step-by-step Windows setup (`scripts/setup-windows.ps1`).
 
 ```bash
 npm install
-npm run dev      # starts local server (127.0.0.1:4311) + Vite UI (127.0.0.1:5173)
+npm run build
+npm start        # serves production UI + API at http://127.0.0.1:4311
 ```
 
-Run tests (including the 5-paper regression suite under `fixtures/papers/`) and production build:
+For hot-reload development (`127.0.0.1:5173` + API `127.0.0.1:4311`):
+
+```bash
+npm run dev
+```
+
+---
+
+## Starter Templates & Sample Regression Suite
+
+Pick a template from **Templates** to initialize and compile in one click:
+- **IEEE Conference** (`IEEEtran`) — two-column conference starter
+- **Springer LNCS** (`llncs`) — Springer computer science proceedings starter
+- **Thesis (Multi-Chapter)** (`report`) — multi-chapter layout with `chapters/intro.tex`
+- **Generic Article** (`article`) — clean single-column article with `booktabs` & BibTeX
+
+PaperForge's test suite verifies compiler safety, log parsing, file APIs, `.zip` round-trips, SyncTeX, Git revisions, template compilation, and OOXML `.docx` generation across 5 benchmark fixtures in [fixtures/papers/](fixtures/papers/):
 
 ```bash
 npm test
 npm run build
 ```
 
-See [docs/known-conversion-limits.md](docs/known-conversion-limits.md) for documented LaTeX -> `.docx` conversion boundaries.
+---
 
-## Roadmap
+## Documentation & Contributing
 
-- **Week 1 (Skeleton):** Repo, spec, editor pane, compile button, PDF preview, auto-compile on save with inline errors, local folder open/save.
-- **Week 2 (Differentiator):** Pandoc `.docx` export, 5-paper regression suite, IEEE / Springer / Thesis template picker, [docs/known-conversion-limits.md](docs/known-conversion-limits.md), demo GIF.
+- **[docs/windows-install.md](docs/windows-install.md)** — Windows + Docker `< 10 min` setup guide
+- **[docs/known-limits.md](docs/known-limits.md)** — Documented Pandoc `.docx`, compiler, and archive boundaries
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Architecture overview, coding guardrails, and PR checklist
+- **[docs/good-first-issues.md](docs/good-first-issues.md)** — 10 scoped starter issues labelled `good first issue`
+- **[docs/spec.md](docs/spec.md)** — Architecture & API contract • **[CONTEXT.md](CONTEXT.md)** — Decision log
 
 ## License
 

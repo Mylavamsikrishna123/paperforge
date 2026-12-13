@@ -648,6 +648,9 @@ html, body, #root {
 .git-modal-card {
   width: min(860px, 94vw);
   max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .git-modal-head {
@@ -700,8 +703,10 @@ html, body, #root {
   display: grid;
   grid-template-columns: 280px 1fr;
   gap: 12px;
-  min-height: 280px;
+  flex: 1;
+  min-height: 220px;
   max-height: 46vh;
+  overflow: hidden;
 }
 
 .git-history-pane, .git-diff-pane {
