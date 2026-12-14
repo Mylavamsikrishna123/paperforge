@@ -19,6 +19,7 @@ const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
 const EDITABLE_EXTS = new Set([".tex", ".bib", ".sty", ".cls", ".md", ".txt"]);
+const FIGURE_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".pdf", ".svg", ".eps"]);
 const BUILD_ARTIFACT_EXTS = new Set([".aux", ".log", ".out", ".toc", ".bbl", ".blg", ".fls", ".fdb_latexmk"]);
 
 const DEFAULT_MAIN_TEX = String.raw`\documentclass[11pt]{article}
@@ -249,7 +250,11 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         if (method === "GET" && pathname === "/api/project/files") {
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
-          sendJson(res, 200, { projectRoot: state.projectRoot, files, entryFile });
+          const exportable = await listExportableFiles(state.projectRoot);
+          const assets = exportable.filter((rel) =>
+            FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase())
+          );
+          sendJson(res, 200, { projectRoot: state.projectRoot, files, entryFile, assets });
           return;
         }
 

@@ -43,7 +43,12 @@ export async function fetchHealth(): Promise<HealthResponse> {
   return res.json();
 }
 
-export async function listFiles(): Promise<{ projectRoot: string; files: string[]; entryFile: string | null }> {
+export async function listFiles(): Promise<{
+  projectRoot: string;
+  files: string[];
+  entryFile: string | null;
+  assets?: string[];
+}> {
   const res = await fetch("/api/project/files");
   if (!res.ok) throw new Error(`Failed to list files (${res.status})`);
   return res.json();

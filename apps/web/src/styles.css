@@ -1074,6 +1074,55 @@ html, body, #root {
   color: var(--muted);
 }
 
+.diag-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.diag-row .diag-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.diag-explain-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diag-explain-btn:hover {
+  border-color: var(--accent);
+}
+
+.ai-subpanel {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg);
+}
+
+.ai-cite-audit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+
+.ai-audit-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
 .diff-add {
   background: #e6ffec;
   color: #116329;

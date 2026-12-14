@@ -22,6 +22,7 @@ import {
   type HealthResponse,
   type TemplateInfo,
 } from "./api";
+import type { AiEditPresetId } from "./aiDiff";
 import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
 import { AiEditModal } from "./components/AiEditModal";
@@ -48,6 +49,7 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [projectRoot, setProjectRoot] = useState("");
   const [files, setFiles] = useState<string[]>([]);
+  const [projectAssets, setProjectAssets] = useState<string[]>([]);
   const [entryFile, setEntryFile] = useState<string | null>(null);
   const [activeFile, setActiveFile] = useState("main.tex");
   const [content, setContent] = useState("");
@@ -73,6 +75,8 @@ export function App() {
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiEditOpen, setAiEditOpen] = useState(false);
+  const [aiEditInitialPreset, setAiEditInitialPreset] = useState<AiEditPresetId>("tighten");
+  const [aiEditDiagnostic, setAiEditDiagnostic] = useState<CompileDiagnostic | null>(null);
   const [editorSelection, setEditorSelection] = useState<EditorSelectionInfo | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [exporting, setExporting] = useState(false);
@@ -246,6 +250,7 @@ export function App() {
         setProjectRoot(listing.projectRoot);
         setFolderInput(listing.projectRoot);
         setFiles(listing.files);
+        setProjectAssets(listing.assets ?? []);
         setEntryFile(listing.entryFile);
         const first = listing.entryFile || listing.files.find((f) => f === "main.tex") || listing.files[0];
         if (first) {
@@ -465,18 +470,38 @@ export function App() {
     .filter(Boolean)
     .join(", ") || `${diagnostics.length} info`;
 
+  const resolveMatchedFile = useCallback(
+    (diagFile: string) => {
+      const clean = diagFile.replace(/\\/g, "/").toLowerCase().replace(/\.tex$/i, "");
+      return (
+        files.find((f) => {
+          const nf = f.toLowerCase();
+          const sf = nf.replace(/\.tex$/i, "");
+          return nf === diagFile.toLowerCase() || sf === clean || nf.endsWith(`/${diagFile.toLowerCase()}`) || sf.endsWith(`/${clean}`);
+        }) || activeFile
+      );
+    },
+    [activeFile, files]
+  );
+
   const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
-    const clean = diag.file.replace(/\\/g, "/").toLowerCase().replace(/\.tex$/i, "");
-    const matchedFile =
-      files.find((f) => {
-        const nf = f.toLowerCase();
-        const sf = nf.replace(/\.tex$/i, "");
-        return nf === diag.file.toLowerCase() || sf === clean || nf.endsWith(`/${diag.file.toLowerCase()}`) || sf.endsWith(`/${clean}`);
-      }) || activeFile;
+    const matchedFile = resolveMatchedFile(diag.file);
     if (matchedFile && matchedFile !== activeFile) {
       await loadFileIntoEditor(matchedFile);
     }
     setJumpTarget({ file: matchedFile || diag.file, line: diag.line ?? 1, seq: Date.now() });
+  };
+
+  const handleOpenAiResearch = async (preset: AiEditPresetId, diag: CompileDiagnostic | null = null) => {
+    if (diag) {
+      const matchedFile = resolveMatchedFile(diag.file);
+      if (matchedFile && matchedFile !== activeFile) {
+        await loadFileIntoEditor(matchedFile);
+      }
+    }
+    setAiEditInitialPreset(preset);
+    setAiEditDiagnostic(diag);
+    setAiEditOpen(true);
   };
 
   const handleSyncToPdf = useCallback(
@@ -618,13 +643,22 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={() => setAiEditOpen(true)}
+            onClick={() => void handleOpenAiResearch("tighten", null)}
             disabled={!activeFile}
-            title="Diff-based AI edit on selection or file (Ctrl+Shift+K)"
+            title="Diff-based AI edit & research actions (Ctrl+Shift+K)"
           >
             {editorSelection && editorSelection.to > editorSelection.from
               ? `AI Edit (${editorSelection.startLine}–${editorSelection.endLine})`
               : "AI Edit"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void handleOpenAiResearch("check-citations", null)}
+            disabled={!activeFile}
+            title="Check .tex citations against project .bib files"
+          >
+            Cite Check
           </button>
           <button
             type="button"
@@ -734,7 +768,7 @@ export function App() {
                   onCursorLineChange={setCursorLine}
                   onSelectionChange={setEditorSelection}
                   onSyncToPdf={handleSyncToPdf}
-                  onOpenAiEdit={() => setAiEditOpen(true)}
+                  onOpenAiEdit={() => void handleOpenAiResearch("tighten", null)}
                 />
               ) : (
                 <div className="empty-state">No editable `.tex` / `.bib` / `.cls` / `.sty` files found in this folder.</div>
@@ -770,7 +804,7 @@ export function App() {
               </div>
               <ul className="diag-list">
                 {diagnostics.map((d, idx) => (
-                  <li key={`${d.file}:${d.line}:${idx}`}>
+                  <li key={`${d.file}:${d.line}:${idx}`} className="diag-row">
                     <button
                       type="button"
                       className={`diag-item diag-${d.severity}`}
@@ -783,6 +817,14 @@ export function App() {
                         {d.line !== null ? `${d.file}:${d.line}` : d.file}
                       </code>
                       <span className="diag-msg">{d.message}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="diag-explain-btn"
+                      onClick={() => void handleOpenAiResearch("explain-error", d)}
+                      title="Explain this error and preview a suggested fix diff"
+                    >
+                      Explain &amp; Fix
                     </button>
                   </li>
                 ))}
@@ -977,8 +1019,22 @@ export function App() {
         documentText={content}
         selection={editorSelection}
         projectFiles={files}
+        projectAssets={projectAssets}
+        diagnostics={diagnostics}
+        compileLog={compileLog}
+        initialPreset={aiEditInitialPreset}
+        initialDiagnostic={aiEditDiagnostic}
         aiSettings={aiSettings}
         onOpenSettings={() => setAiModalOpen(true)}
+        onJumpToLocation={(file, line) => {
+          void handleJumpToDiagnostic({
+            file,
+            line,
+            column: 1,
+            severity: "warning",
+            message: "Citation check",
+          });
+        }}
         onApplyDocument={(nextDoc) => {
           setContent(nextDoc);
           setStatusMsg(`Applied accepted AI diff to ${activeFile}`);

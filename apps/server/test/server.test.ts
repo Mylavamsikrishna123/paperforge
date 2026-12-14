@@ -934,7 +934,7 @@ test("Server enforces compile timeout on infinite TeX loop and returns timeout d
       "utf8"
     );
 
-    const tectonicProbe = await probeBinary("tectonic", ["--version"]);
+    const tectonicProbe = await probeBinary("tectonic");
     const slowScript = path.join(binDir, "hang-tectonic.mjs");
     if (!tectonicProbe.available) {
       await fs.writeFile(slowScript, "setTimeout(() => {}, 30_000);\n", "utf8");
