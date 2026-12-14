@@ -33,8 +33,15 @@ import { CommentsModal } from "./components/CommentsModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
+import { LiveCollabModal } from "./components/LiveCollabModal";
 import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
 import { VisualEditor } from "./components/VisualEditor";
+import {
+  YjsRoomConnection,
+  pickCollabColor,
+  type CollabConnectionStatus,
+  type CollabPeer,
+} from "./yjsClient";
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
 
@@ -79,6 +86,17 @@ export function App() {
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [commentsModalOpen, setCommentsModalOpen] = useState(false);
   const [comments, setComments] = useState<ProjectComment[]>([]);
+  const [collabModalOpen, setCollabModalOpen] = useState(false);
+  const [collabConn, setCollabConn] = useState<YjsRoomConnection | null>(null);
+  const [collabMeta, setCollabMeta] = useState<{
+    serverUrl: string;
+    roomName: string;
+    userName: string;
+    status: CollabConnectionStatus;
+    peers: CollabPeer[];
+    error: string | null;
+  } | null>(null);
+  const collabConnRef = useRef<YjsRoomConnection | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiEditOpen, setAiEditOpen] = useState(false);
   const [aiEditInitialPreset, setAiEditInitialPreset] = useState<AiEditPresetId>("tighten");
@@ -110,8 +128,60 @@ export function App() {
     });
   }, []);
 
+  const stopLiveCollab = useCallback(() => {
+    if (collabConnRef.current) {
+      collabConnRef.current.destroy();
+      collabConnRef.current = null;
+    }
+    setCollabConn(null);
+    setCollabMeta(null);
+  }, []);
+
+  const startLiveCollab = useCallback(
+    (config: { serverUrl: string; roomName: string; token: string; userName: string }) => {
+      stopLiveCollab();
+      setEditorMode("latex");
+      const conn = new YjsRoomConnection({
+        serverUrl: config.serverUrl,
+        roomName: config.roomName,
+        token: config.token,
+        initialText: latestContentRef.current,
+        user: {
+          name: config.userName,
+          color: pickCollabColor(config.userName),
+        },
+        onStatusChange: (status) => {
+          setCollabMeta((prev) => (prev ? { ...prev, status } : null));
+        },
+        onPeersChange: (peers) => {
+          setCollabMeta((prev) => (prev ? { ...prev, peers } : null));
+        },
+        onSynced: () => {
+          setContent(conn.ytext.toString());
+        },
+        onError: (msg) => {
+          setCollabMeta((prev) => (prev ? { ...prev, error: msg } : null));
+        },
+      });
+      collabConnRef.current = conn;
+      setCollabConn(conn);
+      setCollabMeta({
+        serverUrl: config.serverUrl,
+        roomName: config.roomName,
+        userName: config.userName,
+        status: "connecting",
+        peers: conn.getPeers(),
+        error: null,
+      });
+    },
+    [stopLiveCollab]
+  );
+
   const loadFileIntoEditor = useCallback(async (relPath: string, skipAutoSave = false) => {
     const prevFile = activeFileRef.current;
+    if (prevFile && prevFile !== relPath) {
+      stopLiveCollab();
+    }
     if (!skipAutoSave && prevFile && prevFile !== relPath && latestContentRef.current !== savedContentRef.current) {
       await saveFile(prevFile, latestContentRef.current);
     }
@@ -237,6 +307,7 @@ export function App() {
     return () => {
       compileQueueRef.current?.dispose();
       compileAbortRef.current?.abort();
+      collabConnRef.current?.destroy();
     };
   }, []);
 
@@ -664,6 +735,15 @@ export function App() {
           </button>
           <button
             type="button"
+            className={`btn ${collabMeta ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => setCollabModalOpen(true)}
+            disabled={!activeFile}
+            title="Start or inspect real-time Yjs co-editing"
+          >
+            {collabMeta ? `Live (${Math.max(1, collabMeta.peers.length)})` : "Live Sync"}
+          </button>
+          <button
+            type="button"
             className="btn btn-secondary"
             onClick={() => void handleOpenAiResearch("tighten", null)}
             disabled={!activeFile}
@@ -818,6 +898,7 @@ export function App() {
                     value={content}
                     diagnostics={diagnostics}
                     jumpTarget={jumpTarget}
+                    collab={collabConn}
                     onChange={setContent}
                     onSave={handleSaveAndCompile}
                     onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
@@ -1068,6 +1149,15 @@ export function App() {
           }
           setStatusMsg(`Restored commit ${res.hash.slice(0, 7)}`);
         }}
+      />
+
+      <LiveCollabModal
+        open={collabModalOpen}
+        activeFile={activeFile}
+        activeSession={collabMeta}
+        onStartCollab={startLiveCollab}
+        onStopCollab={stopLiveCollab}
+        onClose={() => setCollabModalOpen(false)}
       />
 
       <AiSettingsModal

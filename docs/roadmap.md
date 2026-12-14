@@ -40,7 +40,7 @@
 | Week | Focus | Done when | Status |
 |---|---|---|---|
 | **14** | Async collaboration via Git sharing and project-stored comments | Two collaborators exchange edits via Git without unresolvable conflicts | Done |
-| **15+** | Real-time co-editing via Yjs + optional self-hostable sync server | Two cursors edit the same file simultaneously with zero data loss | Next |
+| **15+** | Real-time co-editing via Yjs + optional self-hostable sync server | Two cursors edit the same file simultaneously with zero data loss | Done |
 
 ## Metrics & Cadence
 

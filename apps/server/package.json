@@ -6,10 +6,18 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
+    "sync-server": "node dist/syncServerCli.js",
     "test": "node --test test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "typescript": "^5.7.2"
+  },
+  "dependencies": {
+    "@types/ws": "^8.18.2",
+    "lib0": "^0.2.121",
+    "ws": "^8.23.2",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
   }
 }

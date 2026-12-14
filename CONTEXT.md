@@ -79,3 +79,8 @@ PaperForge is a narrow, local-first academic writing tool:
 
 - **Git-synced review comments:** [comments.ts](apps/server/src/comments.ts) persists line-anchored threads (`paperforge.comments.json`) via `/api/comments*` and exposes [CommentsModal.tsx](apps/web/src/components/CommentsModal.tsx) with unresolved/file filters, inline replies, and line jumps.
 - **Git sharing & guided conflict resolution:** [git.ts](apps/server/src/git.ts) adds `configureGitRemote`, `pullAndMergeRemote` (auto-merging `paperforge.comments.json` by ID cleanly via `mergeCommentLists`), `pushGitBranch`, and hunk-level `parseConflictBlocks`/`resolveConflictedFile`, surfaced in [GitModal.tsx](apps/web/src/components/GitModal.tsx) (`collabAsync.test.ts`).
+
+## Real-Time Yjs Collaboration (Week 15+)
+
+- **Self-hostable sync server:** [yjsSync.ts](apps/server/src/yjsSync.ts) implements multi-room `y-protocols` sync + awareness over WebSockets (`ws`), attached at `/yjs` in [index.ts](apps/server/src/index.ts) (proxied in [vite.config.ts](apps/web/vite.config.ts)) and runnable standalone via [syncServerCli.ts](apps/server/src/syncServerCli.ts) / `npm run sync-server` with `SYNC_TOKEN` and `SYNC_ALLOWED_ORIGINS` protections ([docs/self-hosting-sync.md](docs/self-hosting-sync.md)).
+- **Live multi-cursor CodeMirror client:** [yjsClient.ts](apps/web/src/yjsClient.ts) + `yCollab` in [LatexEditor.tsx](apps/web/src/components/LatexEditor.tsx) + [LiveCollabModal.tsx](apps/web/src/components/LiveCollabModal.tsx) handle atomic first-peer seeding (`paperforge-meta.initialized` flag), shared colored cursors, and CRDT convergence verified end-to-end across concurrent WebSocket peers (`yjsSync.test.ts`).

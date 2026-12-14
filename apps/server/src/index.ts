@@ -1,5 +1,6 @@
 import path from "node:path";
 import { createPaperForgeServer, ensureStarterProject } from "./server.ts";
+import { attachYjsSyncServer } from "./yjsSync.ts";
 
 const port = Number(process.env.PORT || 4311);
 // Bind strictly to loopback unless explicitly running inside a container publishing only 127.0.0.1
@@ -12,6 +13,10 @@ const templatesDir = process.env.TEMPLATES_DIR
 
 await ensureStarterProject(projectRoot);
 const server = createPaperForgeServer({ projectRoot, staticDir, templatesDir });
+attachYjsSyncServer(server, {
+  pathPrefix: "/yjs",
+  authToken: process.env.SYNC_TOKEN?.trim() || undefined,
+});
 
 server.listen(port, host, () => {
   console.log(`PaperForge server listening on http://${host}:${port} (workspace: ${projectRoot})`);

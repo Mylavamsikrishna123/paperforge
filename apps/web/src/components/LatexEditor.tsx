@@ -5,7 +5,9 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
+import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { CompileDiagnostic } from "../api";
+import type { YjsRoomConnection } from "../yjsClient";
 
 export interface JumpTarget {
   file: string;
@@ -26,6 +28,7 @@ interface LatexEditorProps {
   value: string;
   diagnostics: CompileDiagnostic[];
   jumpTarget: JumpTarget | null;
+  collab?: YjsRoomConnection | null;
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onCompile: () => void;
@@ -40,6 +43,7 @@ export function LatexEditor({
   value,
   diagnostics,
   jumpTarget,
+  collab = null,
   onChange,
   onSave,
   onCompile,
@@ -108,17 +112,23 @@ export function LatexEditor({
       },
     ]);
 
+    const collabExtensions = collab
+      ? [
+          yCollab(collab.ytext, collab.awareness, { undoManager: collab.undoManager }),
+          keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
+        ]
+      : [history(), keymap.of([...defaultKeymap, ...historyKeymap])];
+
     const state = EditorState.create({
-      doc: value,
+      doc: collab ? collab.ytext.toString() : value,
       extensions: [
         lineNumbers(),
         highlightActiveLine(),
-        history(),
         lintGutter(),
         StreamLanguage.define(stex),
         syntaxHighlighting(defaultHighlightStyle),
         saveCompileKeymap,
-        keymap.of([...defaultKeymap, ...historyKeymap]),
+        ...collabExtensions,
         EditorView.lineWrapping,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -147,10 +157,11 @@ export function LatexEditor({
       view.destroy();
       viewRef.current = null;
     };
-  }, [filePath]);
+  }, [filePath, collab]);
 
-  // Keep editor doc synchronized when switching files or loading from disk
+  // Keep editor doc synchronized when switching files or loading from disk (skipped during live Yjs ownership)
   useEffect(() => {
+    if (collab) return;
     const view = viewRef.current;
     if (!view) return;
     const current = view.state.doc.toString();
@@ -159,7 +170,7 @@ export function LatexEditor({
         changes: { from: 0, to: current.length, insert: value },
       });
     }
-  }, [value]);
+  }, [value, collab]);
 
 function diagnosticMatchesFile(openPath: string, diagFile: string): boolean {
   if (!diagFile) return true;
