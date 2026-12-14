@@ -24,10 +24,11 @@ import {
 } from "./api";
 import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
+import { AiEditModal } from "./components/AiEditModal";
 import { AiSettingsModal } from "./components/AiSettingsModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
-import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
+import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
 import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
@@ -71,6 +72,8 @@ export function App() {
   const [gitModalOpen, setGitModalOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiEditOpen, setAiEditOpen] = useState(false);
+  const [editorSelection, setEditorSelection] = useState<EditorSelectionInfo | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
@@ -615,6 +618,17 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
+            onClick={() => setAiEditOpen(true)}
+            disabled={!activeFile}
+            title="Diff-based AI edit on selection or file (Ctrl+Shift+K)"
+          >
+            {editorSelection && editorSelection.to > editorSelection.from
+              ? `AI Edit (${editorSelection.startLine}–${editorSelection.endLine})`
+              : "AI Edit"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={() => setAiModalOpen(true)}
             title="Configure Claude, OpenAI, Gemini (BYOK) or local Ollama models"
           >
@@ -681,6 +695,16 @@ export function App() {
                   Sync -&gt; PDF
                 </button>
               )}
+              {activeFile && editorSelection && editorSelection.to > editorSelection.from && (
+                <button
+                  type="button"
+                  className="file-tree-add-btn"
+                  onClick={() => setAiEditOpen(true)}
+                  title="Tighten, fix grammar, or convert selection with AI diff preview (Ctrl+Shift+K)"
+                >
+                  AI Diff Selection ({editorSelection.startLine}–{editorSelection.endLine})
+                </button>
+              )}
             </div>
             <span className="status-text" role="status">
               {statusMsg}
@@ -708,7 +732,9 @@ export function App() {
                   onSave={handleSaveAndCompile}
                   onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
                   onCursorLineChange={setCursorLine}
+                  onSelectionChange={setEditorSelection}
                   onSyncToPdf={handleSyncToPdf}
+                  onOpenAiEdit={() => setAiEditOpen(true)}
                 />
               ) : (
                 <div className="empty-state">No editable `.tex` / `.bib` / `.cls` / `.sty` files found in this folder.</div>
@@ -943,6 +969,21 @@ export function App() {
           saveAiSettings(next);
         }}
         onClose={() => setAiModalOpen(false)}
+      />
+
+      <AiEditModal
+        open={aiEditOpen}
+        filePath={activeFile}
+        documentText={content}
+        selection={editorSelection}
+        projectFiles={files}
+        aiSettings={aiSettings}
+        onOpenSettings={() => setAiModalOpen(true)}
+        onApplyDocument={(nextDoc) => {
+          setContent(nextDoc);
+          setStatusMsg(`Applied accepted AI diff to ${activeFile}`);
+        }}
+        onClose={() => setAiEditOpen(false)}
       />
     </div>
   );

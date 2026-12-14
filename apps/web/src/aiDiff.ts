@@ -1,0 +1,319 @@
+export type AiEditPresetId = "tighten" | "grammar" | "table" | "custom";
+
+export interface AiEditPreset {
+  id: AiEditPresetId;
+  label: string;
+  instruction: string;
+}
+
+export const AI_EDIT_PRESETS: AiEditPreset[] = [
+  {
+    id: "tighten",
+    label: "Tighten this",
+    instruction:
+      "Tighten this LaTeX text for clarity and conciseness without removing technical substance, equations, labels, or valid citations.",
+  },
+  {
+    id: "grammar",
+    label: "Fix grammar",
+    instruction:
+      "Fix grammar, spelling, punctuation, and academic phrasing while keeping all LaTeX commands, math expressions, labels, and citations intact.",
+  },
+  {
+    id: "table",
+    label: "Convert to a table",
+    instruction:
+      "Convert the facts or comparisons in this text into a clean LaTeX table using booktabs (\\toprule, \\midrule, \\bottomrule) inside a table environment with a caption placeholder if needed.",
+  },
+  {
+    id: "custom",
+    label: "Custom instruction",
+    instruction: "",
+  },
+];
+
+export type HunkDecision = "pending" | "accepted" | "rejected";
+
+export interface DiffHunk {
+  id: string;
+  origStartLine: number;
+  origLineCount: number;
+  origLines: string[];
+  newLines: string[];
+  contextBefore: string[];
+  contextAfter: string[];
+  decision: HunkDecision;
+}
+
+export interface BuiltAiEditPrompt {
+  systemPrompt: string;
+  userPrompt: string;
+  exactPayloadText: string;
+}
+
+const CITATION_MACRO_RE =
+  /\\(?:no|auto|paren|text|foot|full|super)?cite[pt]?\*?(?:\[[^\]]*\]){0,2}\{([^}]+)\}/gi;
+const BIB_ENTRY_RE = /@[a-zA-Z]+\s*[{(]\s*([^,\s}]+)\s*,/g;
+
+/**
+ * Extracts BibTeX entry keys from one or more `.bib` file contents.
+ */
+export function extractBibKeys(bibContents: string[]): Set<string> {
+  const keys = new Set<string>();
+  for (const content of bibContents) {
+    if (!content) continue;
+    BIB_ENTRY_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = BIB_ENTRY_RE.exec(content)) !== null) {
+      const entryKey = match[1]?.trim();
+      const entryTypeCheck = content.slice(Math.max(0, match.index), match.index + 10).toLowerCase();
+      if (entryKey && !entryTypeCheck.startsWith("@string") && !entryTypeCheck.startsWith("@preamble") && !entryTypeCheck.startsWith("@comment")) {
+        keys.add(entryKey);
+      }
+    }
+  }
+  return keys;
+}
+
+/**
+ * Finds citation keys referenced in LaTeX text and flags keys absent from known `.bib` entries.
+ */
+export function findUnknownCitations(latexText: string, knownBibKeys: Set<string>): string[] {
+  const referenced = new Set<string>();
+  CITATION_MACRO_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CITATION_MACRO_RE.exec(latexText)) !== null) {
+    const rawList = match[1] ?? "";
+    for (const part of rawList.split(",")) {
+      const key = part.trim();
+      if (key) referenced.add(key);
+    }
+  }
+  return Array.from(referenced).filter((k) => !knownBibKeys.has(k));
+}
+
+/**
+ * Builds the exact system + user prompt sent to an AI provider, including BibTeX constraints.
+ */
+export function buildAiEditPrompt(args: {
+  instruction: string;
+  targetText: string;
+  filePath: string;
+  bibKeys: string[];
+}): BuiltAiEditPrompt {
+  const cleanInstruction = args.instruction.trim();
+  const bibClause =
+    args.bibKeys.length > 0
+      ? `Allowed BibTeX keys from project .bib files (NEVER invent new citation keys outside this list): ${args.bibKeys.slice(0, 120).join(", ")}.`
+      : "No .bib entries were found in the project. NEVER invent or fabricate \\cite{...} keys.";
+
+  const systemPrompt = [
+    "You are a surgical LaTeX academic writing assistant inside PaperForge.",
+    "Return ONLY the revised LaTeX text for the provided target snippet — no commentary, explanations, or markdown prose before or after.",
+    "Preserve mathematical notation, \\label{...}, \\ref{...}, and formatting conventions unless instructed otherwise.",
+    bibClause,
+  ].join("\n");
+
+  const userPrompt = [
+    `File: ${args.filePath}`,
+    `Instruction: ${cleanInstruction}`,
+    "",
+    "Target LaTeX text:",
+    "<<<PAPERFORGE_TARGET",
+    args.targetText,
+    "PAPERFORGE_TARGET>>>",
+  ].join("\n");
+
+  const exactPayloadText = `[SYSTEM]\n${systemPrompt}\n\n[USER]\n${userPrompt}`;
+  return { systemPrompt, userPrompt, exactPayloadText };
+}
+
+/**
+ * Strips accidental outer markdown fences (```latex ... ```) returned by LLMs.
+ */
+export function extractAiReplacementText(rawReply: string): string {
+  const normalized = rawReply.replace(/\r\n/g, "\n").trim();
+  const singleFence = normalized.match(/^```(?:latex|tex)?\s*\n([\s\S]*?)\n```$/i);
+  if (singleFence) {
+    return singleFence[1];
+  }
+  return normalized;
+}
+
+type DiffOp =
+  | { type: "equal"; line: string }
+  | { type: "delete"; line: string }
+  | { type: "insert"; line: string };
+
+function computeLineOps(origLines: string[], newLines: string[]): DiffOp[] {
+  // Trim shared prefix/suffix to keep DP compact on large files
+  let prefix = 0;
+  while (prefix < origLines.length && prefix < newLines.length && origLines[prefix] === newLines[prefix]) {
+    prefix++;
+  }
+  let origEnd = origLines.length;
+  let newEnd = newLines.length;
+  while (origEnd > prefix && newEnd > prefix && origLines[origEnd - 1] === newLines[newEnd - 1]) {
+    origEnd--;
+    newEnd--;
+  }
+
+  const ops: DiffOp[] = [];
+  for (let i = 0; i < prefix; i++) {
+    ops.push({ type: "equal", line: origLines[i] });
+  }
+
+  const a = origLines.slice(prefix, origEnd);
+  const b = newLines.slice(prefix, newEnd);
+
+  // Fallback safeguard for pathological huge diffs (>1200 changed lines)
+  if (a.length * b.length > 400_000) {
+    for (const line of a) ops.push({ type: "delete", line });
+    for (const line of b) ops.push({ type: "insert", line });
+  } else {
+    const m = a.length;
+    const n = b.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (a[i] === b[j]) {
+        ops.push({ type: "equal", line: a[i] });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: "delete", line: a[i] });
+        i++;
+      } else {
+        ops.push({ type: "insert", line: b[j] });
+        j++;
+      }
+    }
+    while (i < m) {
+      ops.push({ type: "delete", line: a[i++] });
+    }
+    while (j < n) {
+      ops.push({ type: "insert", line: b[j++] });
+    }
+  }
+
+  for (let i = origEnd; i < origLines.length; i++) {
+    ops.push({ type: "equal", line: origLines[i] });
+  }
+  return ops;
+}
+
+/**
+ * Computes grouped per-change diff hunks; every hunk starts as `"pending"` so zero AI edits apply automatically.
+ */
+export function computeLineDiffHunks(
+  originalText: string,
+  proposedText: string,
+  baseLineNumber = 1,
+  contextLines = 2
+): DiffHunk[] {
+  const normOrig = originalText.replace(/\r\n/g, "\n");
+  const normNew = proposedText.replace(/\r\n/g, "\n");
+  if (normOrig === normNew) return [];
+
+  const origLines = normOrig.split("\n");
+  const newLines = normNew.split("\n");
+  const ops = computeLineOps(origLines, newLines);
+
+  const hunks: DiffHunk[] = [];
+  let origCursor = 0; // 0-based index in origLines
+  let idx = 0;
+
+  while (idx < ops.length) {
+    if (ops[idx].type === "equal") {
+      origCursor++;
+      idx++;
+      continue;
+    }
+
+    const startCursor = origCursor;
+    const contextBeforeStart = Math.max(0, startCursor - contextLines);
+    const contextBefore = origLines.slice(contextBeforeStart, startCursor);
+    const hunkOrig: string[] = [];
+    const hunkNew: string[] = [];
+
+    while (idx < ops.length && ops[idx].type !== "equal") {
+      if (ops[idx].type === "delete") {
+        hunkOrig.push(ops[idx].line);
+        origCursor++;
+      } else {
+        hunkNew.push(ops[idx].line);
+      }
+      idx++;
+    }
+
+    const contextAfter = origLines.slice(origCursor, origCursor + contextLines);
+    hunks.push({
+      id: `hunk-${hunks.length + 1}`,
+      origStartLine: baseLineNumber + startCursor,
+      origLineCount: hunkOrig.length,
+      origLines: hunkOrig,
+      newLines: hunkNew,
+      contextBefore,
+      contextAfter,
+      decision: "pending",
+    });
+  }
+
+  return hunks;
+}
+
+/**
+ * Applies ONLY explicitly `"accepted"` hunks to `originalText`. `"pending"` and `"rejected"` hunks preserve original lines.
+ */
+export function applyDiffDecisions(originalText: string, hunks: DiffHunk[], baseLineNumber = 1): string {
+  const hasCrlf = /\r\n/.test(originalText);
+  const normOrig = originalText.replace(/\r\n/g, "\n");
+  const origLines = normOrig.split("\n");
+  const outLines: string[] = [];
+
+  let cursor = 0;
+  for (const hunk of hunks) {
+    const hunkStartIdx = Math.max(0, hunk.origStartLine - baseLineNumber);
+    while (cursor < hunkStartIdx && cursor < origLines.length) {
+      outLines.push(origLines[cursor++]);
+    }
+    if (hunk.decision === "accepted") {
+      outLines.push(...hunk.newLines);
+    } else {
+      outLines.push(...hunk.origLines);
+    }
+    cursor += hunk.origLineCount;
+  }
+
+  while (cursor < origLines.length) {
+    outLines.push(origLines[cursor++]);
+  }
+
+  const joined = outLines.join("\n");
+  return hasCrlf ? joined.replace(/\n/g, "\r\n") : joined;
+}
+
+/**
+ * Splices an accepted edit replacement back into the full source document, preserving CRLF if present.
+ */
+export function spliceSelectionReplacement(
+  fullDocument: string,
+  fromOffset: number,
+  toOffset: number,
+  replacement: string
+): string {
+  const safeFrom = Math.max(0, Math.min(fromOffset, fullDocument.length));
+  const safeTo = Math.max(safeFrom, Math.min(toOffset, fullDocument.length));
+  const usesCrlf = /\r\n/.test(fullDocument);
+  const normalizedReplacement = usesCrlf
+    ? replacement.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+    : replacement.replace(/\r\n/g, "\n");
+  return `${fullDocument.slice(0, safeFrom)}${normalizedReplacement}${fullDocument.slice(safeTo)}`;
+}

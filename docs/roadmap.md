@@ -16,9 +16,9 @@
 
 | Week | Focus | Done when | Status |
 |---|---|---|---|
-| **8** | **Provider layer:** BYOK for Claude, OpenAI, Gemini, plus local Ollama models; keys stay strictly local | Switch providers/models in settings; test prompt succeeds per provider | In progress |
-| **9** | **Diff-based editing:** Selection actions returning per-hunk accept/reject diffs | No AI edit lands without explicit user acceptance | Planned |
-| **10** | **Research-aware actions:** Error explanations, figure/table generation, BibTeX citation verification, target journal rewrites | Each action works on real manuscripts without breaking compilation | Planned |
+| **8** | **Provider layer:** BYOK for Claude, OpenAI, Gemini, plus local Ollama models; keys stay strictly local | Switch providers/models in settings; test prompt succeeds per provider | Done |
+| **9** | **Diff-based editing:** Selection actions returning per-hunk accept/reject diffs | No AI edit lands without explicit user acceptance | Done |
+| **10** | **Research-aware actions:** Error explanations, figure/table generation, BibTeX citation verification, target journal rewrites | Each action works on real manuscripts without breaking compilation | Next |
 
 **AI Guardrails:**
 - Never invent citations — validate keys against project `.bib` files and flag unknowns.

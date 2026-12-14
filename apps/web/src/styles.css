@@ -940,6 +940,140 @@ html, body, #root {
   white-space: pre-wrap;
 }
 
+.ai-edit-modal-card {
+  width: min(860px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.ai-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-preset-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ai-preset-chip.active {
+  border-color: var(--accent);
+  background: #edf3f8;
+  font-weight: 600;
+}
+
+.ai-sent-preview {
+  max-height: 160px;
+}
+
+.ai-cite-warn {
+  border: 1px solid #fde68a;
+  border-radius: 7px;
+}
+
+.ai-hunks-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-hunks-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+
+.ai-hunks-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+
+.ai-hunk-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.ai-hunk-card.decision-accepted {
+  border-color: #86efac;
+}
+
+.ai-hunk-card.decision-rejected {
+  border-color: #fecaca;
+  opacity: 0.78;
+}
+
+.ai-hunk-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.ai-decision-btn {
+  padding: 3px 9px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-decision-btn.accepted {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  border-color: #86efac;
+}
+
+.ai-decision-btn.rejected {
+  background: var(--err-bg);
+  color: var(--err-fg);
+  border-color: #fecaca;
+}
+
+.ai-hunk-diff {
+  margin: 0;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+.diff-line {
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.diff-ctx {
+  color: var(--muted);
+}
+
 .diff-add {
   background: #e6ffec;
   color: #116329;

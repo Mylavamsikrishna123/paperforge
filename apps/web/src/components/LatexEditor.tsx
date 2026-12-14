@@ -13,6 +13,14 @@ export interface JumpTarget {
   seq: number;
 }
 
+export interface EditorSelectionInfo {
+  from: number;
+  to: number;
+  text: string;
+  startLine: number;
+  endLine: number;
+}
+
 interface LatexEditorProps {
   filePath: string;
   value: string;
@@ -22,7 +30,9 @@ interface LatexEditorProps {
   onSave: () => void;
   onCompile: () => void;
   onCursorLineChange?: (line: number) => void;
+  onSelectionChange?: (selection: EditorSelectionInfo) => void;
   onSyncToPdf?: (line: number) => void;
+  onOpenAiEdit?: () => void;
 }
 
 export function LatexEditor({
@@ -34,12 +44,30 @@ export function LatexEditor({
   onSave,
   onCompile,
   onCursorLineChange,
+  onSelectionChange,
   onSyncToPdf,
+  onOpenAiEdit,
 }: LatexEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacksRef = useRef({ onChange, onSave, onCompile, onCursorLineChange, onSyncToPdf });
-  callbacksRef.current = { onChange, onSave, onCompile, onCursorLineChange, onSyncToPdf };
+  const callbacksRef = useRef({
+    onChange,
+    onSave,
+    onCompile,
+    onCursorLineChange,
+    onSelectionChange,
+    onSyncToPdf,
+    onOpenAiEdit,
+  });
+  callbacksRef.current = {
+    onChange,
+    onSave,
+    onCompile,
+    onCursorLineChange,
+    onSelectionChange,
+    onSyncToPdf,
+    onOpenAiEdit,
+  };
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -70,6 +98,14 @@ export function LatexEditor({
           return true;
         },
       },
+      {
+        key: "Mod-Shift-k",
+        preventDefault: true,
+        run: () => {
+          callbacksRef.current.onOpenAiEdit?.();
+          return true;
+        },
+      },
     ]);
 
     const state = EditorState.create({
@@ -89,8 +125,16 @@ export function LatexEditor({
             callbacksRef.current.onChange(update.state.doc.toString());
           }
           if (update.selectionSet || update.docChanged) {
-            const line = update.state.doc.lineAt(update.state.selection.main.head).number;
+            const sel = update.state.selection.main;
+            const line = update.state.doc.lineAt(sel.head).number;
             callbacksRef.current.onCursorLineChange?.(line);
+            callbacksRef.current.onSelectionChange?.({
+              from: sel.from,
+              to: sel.to,
+              text: sel.empty ? "" : update.state.sliceDoc(sel.from, sel.to),
+              startLine: update.state.doc.lineAt(sel.from).number,
+              endLine: update.state.doc.lineAt(sel.to).number,
+            });
           }
         }),
       ],
