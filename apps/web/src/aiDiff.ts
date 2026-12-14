@@ -139,29 +139,64 @@ export interface CitationAuditReport {
   unusedBibKeys: string[];
 }
 
+export interface BibEntrySummary {
+  key: string;
+  entryType: string;
+  title: string;
+  author: string;
+  year: string;
+}
+
 const CITATION_MACRO_RE =
   /\\((?:no|auto|paren|text|foot|full|super)?cite[pt]?\*?)(?:\[[^\]]*\]){0,2}\{([^}]+)\}/gi;
 const INCLUDEGRAPHICS_RE = /\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}/gi;
-const BIB_ENTRY_RE = /@[a-zA-Z]+\s*[{(]\s*([^,\s}]+)\s*,/g;
+const BIB_ENTRY_RE = /@([a-zA-Z]+)\s*[{(]\s*([^,\s}]+)\s*,/g;
+
+function extractBibField(block: string, fieldName: string): string {
+  const re = new RegExp(`\\b${fieldName}\\s*=\\s*(?:\\{([^{}]*(?:\\{[^{}]*\\}[^{}]*)*)\\}|"([^"]*)")`, "i");
+  const m = block.match(re);
+  const raw = m ? (m[1] ?? m[2] ?? "") : "";
+  return raw.replace(/[{}]/g, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Extracts structured BibTeX metadata (`key`, `entryType`, `title`, `author`, `year`) from `.bib` files.
+ */
+export function extractBibEntries(bibContents: string[]): BibEntrySummary[] {
+  const byKey = new Map<string, BibEntrySummary>();
+  for (const content of bibContents) {
+    if (!content) continue;
+    BIB_ENTRY_RE.lastIndex = 0;
+    const matches = Array.from(content.matchAll(BIB_ENTRY_RE));
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i];
+      const entryType = (m[1] ?? "").toLowerCase();
+      const entryKey = m[2]?.trim();
+      if (!entryKey || entryType === "string" || entryType === "preamble" || entryType === "comment") {
+        continue;
+      }
+      const start = m.index ?? 0;
+      const end = i + 1 < matches.length ? (matches[i + 1].index ?? content.length) : content.length;
+      const entryBlock = content.slice(start, end);
+      if (!byKey.has(entryKey)) {
+        byKey.set(entryKey, {
+          key: entryKey,
+          entryType,
+          title: extractBibField(entryBlock, "title"),
+          author: extractBibField(entryBlock, "author") || extractBibField(entryBlock, "editor"),
+          year: extractBibField(entryBlock, "year"),
+        });
+      }
+    }
+  }
+  return Array.from(byKey.values()).sort((a, b) => a.key.localeCompare(b.key));
+}
 
 /**
  * Extracts BibTeX entry keys from one or more `.bib` file contents.
  */
 export function extractBibKeys(bibContents: string[]): Set<string> {
-  const keys = new Set<string>();
-  for (const content of bibContents) {
-    if (!content) continue;
-    BIB_ENTRY_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = BIB_ENTRY_RE.exec(content)) !== null) {
-      const entryKey = match[1]?.trim();
-      const entryTypeCheck = content.slice(Math.max(0, match.index), match.index + 10).toLowerCase();
-      if (entryKey && !entryTypeCheck.startsWith("@string") && !entryTypeCheck.startsWith("@preamble") && !entryTypeCheck.startsWith("@comment")) {
-        keys.add(entryKey);
-      }
-    }
-  }
-  return keys;
+  return new Set(extractBibEntries(bibContents).map((e) => e.key));
 }
 
 /**

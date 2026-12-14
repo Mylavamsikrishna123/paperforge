@@ -16,6 +16,7 @@ import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
 import { ZipFormatError, decodeZip, encodeZip } from "./zip.ts";
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
+const MAX_ASSET_BYTES = 10 * 1024 * 1024;
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const SKIPPED_DIRS = new Set(["node_modules", ".git", "dist", "build", ".vite"]);
 const EDITABLE_EXTS = new Set([".tex", ".bib", ".sty", ".cls", ".md", ".txt"]);
@@ -70,8 +71,14 @@ const MIME_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".ttf": "font/ttf",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".eps": "application/postscript",
   ".pdf": "application/pdf",
 };
 
@@ -268,6 +275,56 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           }
           const content = await fs.readFile(absPath, "utf8");
           sendJson(res, 200, { path: relPath, content });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/project/asset") {
+          const relPath = reqUrl.searchParams.get("path") || "";
+          const ext = path.extname(relPath).toLowerCase();
+          if (!FIGURE_ASSET_EXTS.has(ext)) {
+            sendJson(res, 400, { error: `Unsupported figure asset extension: ${ext || "none"}` });
+            return;
+          }
+          const absPath = await safeResolveInside(state.projectRoot, relPath);
+          const st = await fs.stat(absPath);
+          if (!st.isFile()) {
+            sendJson(res, 400, { error: `Not a regular file: ${relPath}` });
+            return;
+          }
+          const buf = await fs.readFile(absPath);
+          const headers: Record<string, string> = {
+            "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+            "Content-Length": String(buf.length),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          };
+          if (ext === ".svg") {
+            headers["Content-Security-Policy"] = "sandbox";
+          }
+          res.writeHead(200, headers);
+          res.end(buf);
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/project/asset") {
+          const rawPath = reqUrl.searchParams.get("path") || "";
+          const normalizedPath = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
+          const ext = path.extname(normalizedPath).toLowerCase();
+          if (!normalizedPath || !FIGURE_ASSET_EXTS.has(ext)) {
+            sendJson(res, 400, { error: "Provide an image/figure asset path (.png, .jpg, .jpeg, .pdf, .svg, .eps)." });
+            return;
+          }
+          const absPath = await safeResolveInside(state.projectRoot, normalizedPath);
+          const payload = await readRawBody(req, MAX_ASSET_BYTES);
+          if (payload.length === 0) {
+            sendJson(res, 400, { error: "Uploaded asset file is empty." });
+            return;
+          }
+          await fs.mkdir(path.dirname(absPath), { recursive: true });
+          await fs.writeFile(absPath, payload);
+          const exportable = await listExportableFiles(state.projectRoot);
+          const assets = exportable.filter((rel) => FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase()));
+          sendJson(res, 200, { ok: true, path: normalizedPath, assets });
           return;
         }
 

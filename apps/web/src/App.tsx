@@ -784,6 +784,10 @@ export function App() {
                   <VisualEditor
                     filePath={activeFile}
                     value={content}
+                    projectFiles={files}
+                    projectAssets={projectAssets}
+                    onAssetsUpdated={setProjectAssets}
+                    onStatusMessage={setStatusMsg}
                     onChange={setContent}
                     onSave={handleSaveAndCompile}
                     onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}

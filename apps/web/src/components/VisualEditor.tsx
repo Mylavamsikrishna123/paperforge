@@ -1,16 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { baseKeymap, setBlockType, toggleMark } from "prosemirror-commands";
 import { history, redo, undo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
+import type { Node as PMNode } from "prosemirror-model";
 import { EditorState, NodeSelection, type Transaction } from "prosemirror-state";
-import { EditorView } from "prosemirror-view";
-import type { VisualDocument } from "../visualDoc";
+import { EditorView, type NodeView } from "prosemirror-view";
+import { extractBibEntries, type BibEntrySummary } from "../aiDiff";
+import { getProjectAssetUrl, readFile, uploadProjectAsset } from "../api";
+import { serializeVisualToLatex, type VisualDocument } from "../visualDoc";
 import { latexToProseMirror, proseMirrorToVisualDoc, visualSchema } from "../visualProseMirror";
-import { serializeVisualToLatex } from "../visualDoc";
 
 export interface VisualEditorProps {
   filePath: string;
   value: string;
+  projectFiles: string[];
+  projectAssets: string[];
+  onAssetsUpdated: (assets: string[]) => void;
+  onStatusMessage?: (msg: string) => void;
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onCompile: () => void;
@@ -23,11 +31,146 @@ interface SelectedAtomState {
   secondary: string;
 }
 
+const MATH_SNIPPETS = [
+  { label: "a/b", latex: "\\frac{a}{b}" },
+  { label: "∑", latex: "\\sum_{i=1}^{n} x_i" },
+  { label: "∫", latex: "\\int_{0}^{\\infty} f(x)\\,dx" },
+  { label: "α,β", latex: "\\alpha + \\beta" },
+  { label: "‖·‖₂", latex: "\\|x\\|_2^2" },
+];
+
+const SUPPORTED_DROP_EXT_RE = /\.(png|jpe?g|pdf|svg|eps)$/i;
+const RASTER_PREVIEW_EXT_RE = /\.(png|jpe?g|svg)$/i;
+
+function renderKatexHtml(latex: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(latex || "\\text{ }", {
+      displayMode,
+      throwOnError: false,
+      strict: false,
+    });
+  } catch {
+    return latex;
+  }
+}
+
+function sanitizeAssetRelPath(fileName: string): string {
+  const base = fileName.replace(/^.*[/\\]/, "").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+/, "");
+  const safe = base || `figure-${Date.now()}.png`;
+  return `figures/${safe}`;
+}
+
+function createEquationNodeView(initialNode: PMNode): NodeView {
+  const dom = document.createElement("div");
+  dom.className = "pm-atom-block pm-equation-card";
+  dom.contentEditable = "false";
+
+  const tag = document.createElement("div");
+  tag.className = "pm-atom-tag";
+  const preview = document.createElement("div");
+  preview.className = "pm-katex-display";
+  dom.append(tag, preview);
+
+  const render = (node: PMNode) => {
+    const lbl = node.attrs.label ? ` — \\label{${String(node.attrs.label)}}` : "";
+    tag.textContent = `Equation (${String(node.attrs.env)})${lbl}`;
+    preview.innerHTML = renderKatexHtml(String(node.attrs.latex ?? ""), true);
+  };
+  render(initialNode);
+
+  return {
+    dom,
+    update(node) {
+      if (node.type.name !== "equation") return false;
+      render(node);
+      return true;
+    },
+  };
+}
+
+function createInlineMathNodeView(initialNode: PMNode): NodeView {
+  const dom = document.createElement("span");
+  dom.className = "pm-inline-chip pm-chip-math";
+  dom.contentEditable = "false";
+
+  const render = (node: PMNode) => {
+    dom.innerHTML = renderKatexHtml(String(node.attrs.latex ?? ""), false);
+  };
+  render(initialNode);
+
+  return {
+    dom,
+    update(node) {
+      if (node.type.name !== "inline_math") return false;
+      render(node);
+      return true;
+    },
+  };
+}
+
+function createFigureNodeView(initialNode: PMNode): NodeView {
+  const dom = document.createElement("div");
+  dom.className = "pm-atom-block pm-figure-card";
+  dom.contentEditable = "false";
+
+  const tag = document.createElement("div");
+  tag.className = "pm-atom-tag";
+  const thumb = document.createElement("img");
+  thumb.className = "pm-figure-thumb";
+  thumb.alt = "Figure preview";
+  const captionEl = document.createElement("div");
+  captionEl.className = "pm-figure-caption";
+
+  dom.append(tag, thumb, captionEl);
+
+  const render = (node: PMNode) => {
+    const imgPath = typeof node.attrs.imagePath === "string" ? node.attrs.imagePath : null;
+    const cap = typeof node.attrs.caption === "string" ? node.attrs.caption : "";
+    const lbl = typeof node.attrs.label === "string" && node.attrs.label ? ` (${node.attrs.label})` : "";
+    tag.textContent = imgPath
+      ? `Figure: ${imgPath}${lbl}`
+      : node.attrs.rawBody
+        ? `Figure (custom LaTeX / TikZ)${lbl}`
+        : `Figure${lbl}`;
+
+    if (imgPath && RASTER_PREVIEW_EXT_RE.test(imgPath)) {
+      thumb.src = getProjectAssetUrl(imgPath);
+      thumb.style.display = "block";
+    } else {
+      thumb.removeAttribute("src");
+      thumb.style.display = "none";
+    }
+    captionEl.textContent = cap ? `Caption: ${cap}` : "";
+    captionEl.style.display = cap ? "block" : "none";
+  };
+  render(initialNode);
+
+  return {
+    dom,
+    update(node) {
+      if (node.type.name !== "figure") return false;
+      render(node);
+      return true;
+    },
+  };
+}
+
 /**
- * ProseMirror-powered WYSIWYG Visual editor backed by paperforge's lossless VisualDocument CST/AST.
+ * ProseMirror WYSIWYG editor with live KaTeX previews, drag-and-drop image figures, and BibTeX citation picker.
  */
-export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: VisualEditorProps) {
+export function VisualEditor({
+  filePath,
+  value,
+  projectFiles,
+  projectAssets,
+  onAssetsUpdated,
+  onStatusMessage,
+  onChange,
+  onSave,
+  onCompile,
+}: VisualEditorProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const figureUploadRef = useRef<HTMLInputElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const baseVisualRef = useRef<VisualDocument | null>(null);
   const lastEmittedRef = useRef<string>(value);
@@ -36,6 +179,57 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
 
   const [selectedAtom, setSelectedAtom] = useState<SelectedAtomState | null>(null);
   const [rawNotice, setRawNotice] = useState<number>(0);
+  const [dragActive, setDragActive] = useState(false);
+
+  // Citation picker state
+  const [citePickerOpen, setCitePickerOpen] = useState(false);
+  const [citeQuery, setCiteQuery] = useState("");
+  const [bibEntries, setBibEntries] = useState<BibEntrySummary[]>([]);
+
+  // Figure picker modal/popover state
+  const [figurePickerOpen, setFigurePickerOpen] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const bibFiles = projectFiles.filter((f) => f.toLowerCase().endsWith(".bib"));
+    if (bibFiles.length === 0) {
+      setBibEntries([]);
+      return;
+    }
+    Promise.all(
+      bibFiles.map(async (relPath) => {
+        try {
+          return (await readFile(relPath)).content;
+        } catch {
+          return "";
+        }
+      })
+    ).then((contents) => {
+      if (active) setBibEntries(extractBibEntries(contents));
+    });
+    return () => {
+      active = false;
+    };
+  }, [projectFiles]);
+
+  const filteredBibEntries = useMemo(() => {
+    const q = citeQuery.trim().toLowerCase();
+    if (!q) return bibEntries;
+    return bibEntries.filter(
+      (e) =>
+        e.key.toLowerCase().includes(q) ||
+        e.title.toLowerCase().includes(q) ||
+        e.author.toLowerCase().includes(q) ||
+        e.year.includes(q)
+    );
+  }, [bibEntries, citeQuery]);
+
+  const liveMathPreviewHtml = useMemo(() => {
+    if (!selectedAtom || (selectedAtom.kind !== "equation" && selectedAtom.kind !== "inline_math")) {
+      return "";
+    }
+    return renderKatexHtml(selectedAtom.primary, selectedAtom.kind === "equation");
+  }, [selectedAtom]);
 
   function extractAtomState(state: EditorState): SelectedAtomState | null {
     const sel = state.selection;
@@ -116,6 +310,10 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
       "Mod-b": toggleMark(visualSchema.marks.bold),
       "Mod-i": toggleMark(visualSchema.marks.italic, { macro: "textit" }),
       "Mod-e": toggleMark(visualSchema.marks.code),
+      "Mod-Shift-c": () => {
+        setCitePickerOpen((v) => !v);
+        return true;
+      },
       "Mod-z": undo,
       "Mod-y": redo,
       "Mod-Shift-z": redo,
@@ -137,6 +335,11 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
 
     const view = new EditorView(mountRef.current, {
       state,
+      nodeViews: {
+        equation: (node) => createEquationNodeView(node),
+        inline_math: (node) => createInlineMathNodeView(node),
+        figure: (node) => createFigureNodeView(node),
+      },
       dispatchTransaction(tr: Transaction) {
         const nextState = view.state.apply(tr);
         view.updateState(nextState);
@@ -161,7 +364,7 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
     };
   }, [filePath]);
 
-  // Synchronize external updates (e.g., template apply, Git restore, accepted AI diff) cleanly into ProseMirror
+  // Synchronize external updates cleanly into ProseMirror
   useEffect(() => {
     const view = viewRef.current;
     if (!view || value === lastEmittedRef.current) return;
@@ -184,6 +387,116 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
     const view = viewRef.current;
     if (!view) return;
     cmd(view.state, view.dispatch);
+    view.focus();
+  }
+
+  function insertEquationBlock() {
+    const view = viewRef.current;
+    if (!view) return;
+    const eqNode = visualSchema.nodes.equation.create({
+      blockId: `blk-eq-${Date.now()}`,
+      env: "equation",
+      latex: "y = ax + b",
+      label: "eq:new",
+    });
+    const insertPos = view.state.selection.$to.after(1) || view.state.doc.content.size;
+    const safePos = Math.min(insertPos, view.state.doc.content.size);
+    const tr = view.state.tr.insert(safePos, eqNode);
+    view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, safePos)));
+    view.focus();
+  }
+
+  function insertListBlock(ordered: boolean) {
+    const view = viewRef.current;
+    if (!view) return;
+    const listType = ordered ? visualSchema.nodes.ordered_list : visualSchema.nodes.bullet_list;
+    const listNode = listType.create(
+      { blockId: `blk-list-${Date.now()}` },
+      [
+        visualSchema.nodes.list_item.create(null, visualSchema.text("First item")),
+        visualSchema.nodes.list_item.create(null, visualSchema.text("Second item")),
+      ]
+    );
+    const insertPos = Math.min(view.state.selection.$to.after(1) || view.state.doc.content.size, view.state.doc.content.size);
+    view.dispatch(view.state.tr.insert(insertPos, listNode));
+    view.focus();
+  }
+
+  function insertFigureBlock(imagePath: string) {
+    const view = viewRef.current;
+    if (!view) return;
+    const stem = imagePath.replace(/^.*[/\\]/, "").replace(/\.[^/.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "-");
+    const figNode = visualSchema.nodes.figure.create({
+      blockId: `blk-fig-${Date.now()}`,
+      placement: "htbp",
+      centered: true,
+      imagePath,
+      widthSpec: "width=0.8\\linewidth",
+      caption: `Caption for ${stem || "figure"}`,
+      label: `fig:${stem || "figure"}`,
+      rawBody: null,
+    });
+    const insertPos = Math.min(view.state.selection.$to.after(1) || view.state.doc.content.size, view.state.doc.content.size);
+    const tr = view.state.tr.insert(insertPos, figNode);
+    view.dispatch(tr.setSelection(NodeSelection.create(tr.doc, insertPos)));
+    setFigurePickerOpen(false);
+    view.focus();
+  }
+
+  async function handleImageFilesUpload(fileList: FileList | File[]) {
+    const candidates = Array.from(fileList).filter((f) => SUPPORTED_DROP_EXT_RE.test(f.name));
+    if (candidates.length === 0) {
+      onStatusMessage?.("Drop a .png, .jpg, .jpeg, .svg, or .pdf figure file.");
+      return;
+    }
+    for (const file of candidates) {
+      const relPath = sanitizeAssetRelPath(file.name);
+      try {
+        const bytes = await file.arrayBuffer();
+        const uploaded = await uploadProjectAsset(relPath, bytes);
+        onAssetsUpdated(uploaded.assets);
+        insertFigureBlock(uploaded.path);
+        onStatusMessage?.(`Added figure ${uploaded.path}`);
+      } catch (err) {
+        onStatusMessage?.(err instanceof Error ? err.message : `Failed to upload ${file.name}`);
+      }
+    }
+  }
+
+  function insertOrAppendCitation(key: string) {
+    const view = viewRef.current;
+    if (!view) return;
+
+    // If user currently selected a cite_atom chip, toggle/append the key cleanly
+    if (selectedAtom?.kind === "cite_atom") {
+      const existing = selectedAtom.primary
+        .split(",")
+        .map((k) => k.trim())
+        .filter(Boolean);
+      const next = existing.includes(key) ? existing.filter((k) => k !== key) : [...existing, key];
+      const nextKeys = next.length > 0 ? next : [key];
+      const node = view.state.doc.nodeAt(selectedAtom.pos);
+      if (node && node.type.name === "cite_atom") {
+        view.dispatch(view.state.tr.setNodeMarkup(selectedAtom.pos, undefined, { ...node.attrs, keys: nextKeys }));
+        setCitePickerOpen(false);
+        view.focus();
+        return;
+      }
+    }
+
+    const citeNode = visualSchema.nodes.cite_atom.create({
+      macro: "cite",
+      optArgs: [],
+      keys: [key],
+    });
+    const sel = view.state.selection;
+    if (sel instanceof NodeSelection) {
+      const pos = Math.min(sel.to, view.state.doc.content.size);
+      view.dispatch(view.state.tr.insert(pos, citeNode));
+    } else {
+      view.dispatch(view.state.tr.replaceSelectionWith(citeNode));
+    }
+    setCitePickerOpen(false);
     view.focus();
   }
 
@@ -226,7 +539,24 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
   }
 
   return (
-    <div className="visual-editor-shell" aria-label="Visual LaTeX editor">
+    <div
+      className={`visual-editor-shell ${dragActive ? "drag-active" : ""}`}
+      aria-label="Visual LaTeX editor"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={() => setDragActive(false)}
+      onDrop={(e) => {
+        if (e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          setDragActive(false);
+          void handleImageFilesUpload(e.dataTransfer.files);
+        }
+      }}
+    >
       <div className="visual-toolbar" role="toolbar" aria-label="Visual formatting toolbar">
         <div className="visual-toolbar-group">
           <button
@@ -287,6 +617,38 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
             <code>{"<>"}</code>
           </button>
           <span className="visual-sep" />
+          <button type="button" className="visual-tool-btn" onClick={() => insertListBlock(false)} title="Insert bullet list">
+            • List
+          </button>
+          <button type="button" className="visual-tool-btn" onClick={() => insertListBlock(true)} title="Insert numbered list">
+            1. List
+          </button>
+          <button type="button" className="visual-tool-btn" onClick={insertEquationBlock} title="Insert display equation">
+            + Eq
+          </button>
+          <button
+            type="button"
+            className="visual-tool-btn"
+            onClick={() => {
+              setFigurePickerOpen((v) => !v);
+              setCitePickerOpen(false);
+            }}
+            title="Insert or upload a figure (or drag-and-drop image)"
+          >
+            + Fig
+          </button>
+          <button
+            type="button"
+            className="visual-tool-btn"
+            onClick={() => {
+              setCitePickerOpen((v) => !v);
+              setFigurePickerOpen(false);
+            }}
+            title="Insert citation from project .bib (Ctrl+Shift+C)"
+          >
+            @ Cite
+          </button>
+          <span className="visual-sep" />
           <button type="button" className="visual-tool-btn" onClick={() => applyCommand(undo)} title="Undo (Ctrl+Z)">
             Undo
           </button>
@@ -294,10 +656,94 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
             Redo
           </button>
         </div>
-        <span className="muted visual-hint" title="Preamble, macros, and raw blocks are preserved verbatim">
-          {rawNotice} raw LaTeX block{rawNotice === 1 ? "" : "s"} preserved
+        <span className="muted visual-hint" title="Drop .png/.jpg/.svg/.pdf anywhere; raw macros preserved">
+          Drop figure or click node • {rawNotice} raw
         </span>
       </div>
+
+      <input
+        ref={figureUploadRef}
+        type="file"
+        accept=".png,.jpg,.jpeg,.svg,.pdf,.eps"
+        hidden
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void handleImageFilesUpload(e.target.files);
+            e.target.value = "";
+          }
+        }}
+      />
+
+      {figurePickerOpen && (
+        <div className="visual-popover" aria-label="Insert figure">
+          <div className="visual-inspector-head">
+            <strong>Insert Figure (or drag &amp; drop image onto editor)</strong>
+            <div className="ai-inline-row">
+              <button type="button" className="btn btn-primary" onClick={() => figureUploadRef.current?.click()}>
+                Upload Image...
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setFigurePickerOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+          {projectAssets.length > 0 ? (
+            <div className="ai-preset-row">
+              {projectAssets.map((asset) => (
+                <button
+                  key={asset}
+                  type="button"
+                  className="ai-preset-chip"
+                  onClick={() => insertFigureBlock(asset)}
+                >
+                  {asset}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="muted">No image files in project yet — drag and drop a .png/.jpg/.svg/.pdf here.</div>
+          )}
+        </div>
+      )}
+
+      {citePickerOpen && (
+        <div className="visual-popover" aria-label="Citation picker">
+          <div className="visual-inspector-head">
+            <strong>Insert Citation from .bib ({bibEntries.length} entries)</strong>
+            <button type="button" className="btn btn-secondary" onClick={() => setCitePickerOpen(false)}>
+              Close
+            </button>
+          </div>
+          <input
+            type="text"
+            className="folder-input"
+            value={citeQuery}
+            onChange={(e) => setCiteQuery(e.target.value)}
+            placeholder="Filter by key, author, title, or year..."
+            autoFocus
+          />
+          <ul className="visual-cite-list">
+            {filteredBibEntries.map((entry) => (
+              <li key={entry.key}>
+                <button
+                  type="button"
+                  className="visual-cite-item"
+                  onClick={() => insertOrAppendCitation(entry.key)}
+                >
+                  <code>{entry.key}</code>
+                  <span className="visual-cite-title">{entry.title || "(untitled)"}</span>
+                  <span className="muted">
+                    {[entry.author, entry.year].filter(Boolean).join(" • ")}
+                  </span>
+                </button>
+              </li>
+            ))}
+            {filteredBibEntries.length === 0 && (
+              <li className="muted">No matching BibTeX entries found in project .bib files.</li>
+            )}
+          </ul>
+        </div>
+      )}
 
       <div ref={mountRef} className="pm-host" />
 
@@ -306,6 +752,23 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
           <div className="visual-inspector-head">
             <strong>Edit {selectedAtom.kind.replace("_", " ")}</strong>
             <div className="ai-inline-row">
+              {(selectedAtom.kind === "equation" || selectedAtom.kind === "inline_math") &&
+                MATH_SNIPPETS.map((s) => (
+                  <button
+                    key={s.label}
+                    type="button"
+                    className="visual-tool-btn"
+                    onClick={() =>
+                      setSelectedAtom({
+                        ...selectedAtom,
+                        primary: `${selectedAtom.primary}${selectedAtom.primary ? " " : ""}${s.latex}`,
+                      })
+                    }
+                    title={`Insert ${s.latex}`}
+                  >
+                    {s.label}
+                  </button>
+                ))}
               <button type="button" className="btn btn-primary" onClick={applyAtomUpdate}>
                 Update Block
               </button>
@@ -314,6 +777,15 @@ export function VisualEditor({ filePath, value, onChange, onSave, onCompile }: V
               </button>
             </div>
           </div>
+
+          {liveMathPreviewHtml && (
+            <div
+              className="visual-katex-live"
+              dangerouslySetInnerHTML={{ __html: liveMathPreviewHtml }}
+              aria-label="Live equation preview"
+            />
+          )}
+
           {selectedAtom.kind === "raw_block" ? (
             <textarea
               className="ai-prompt-textarea"

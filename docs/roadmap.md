@@ -31,7 +31,7 @@
 |---|---|---|---|
 | **11** | Scope subset (sections, paragraphs, bold/italic, lists, equations, figures, tables, citations, raw LaTeX fallback) & round-trip test plan | Spec + round-trip suite written | Done |
 | **12** | Tiptap / ProseMirror editor bidirectional mapping for supported subset | `LaTeX -> Visual -> LaTeX` on the 5 regression papers introduces zero unintended edits | Done |
-| **13** | Live equation preview, figure drop, citation picker | Non-LaTeX coauthor can edit a section cleanly | Next |
+| **13** | Live equation preview, figure drop, citation picker | Non-LaTeX coauthor can edit a section cleanly | Done |
 
 **Checkpoint:** Do not ship Visual mode until round-trip tests pass without corrupting source formatting; fall back to a "beta, sections only" scope if needed.
 

@@ -379,3 +379,21 @@ export async function chatOllamaBridge(args: {
   if (!res.ok) throw new Error(data.error?.message || data.error || `Ollama bridge failed (${res.status})`);
   return data;
 }
+
+export async function uploadProjectAsset(
+  relPath: string,
+  bytes: ArrayBuffer | Uint8Array
+): Promise<{ ok: boolean; path: string; assets: string[] }> {
+  const res = await fetch(`/api/project/asset?path=${encodeURIComponent(relPath)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: bytes instanceof Uint8Array ? new Uint8Array(bytes) : new Uint8Array(bytes),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to upload asset (${res.status})`);
+  return data;
+}
+
+export function getProjectAssetUrl(relPath: string): string {
+  return `/api/project/asset?path=${encodeURIComponent(relPath)}`;
+}
