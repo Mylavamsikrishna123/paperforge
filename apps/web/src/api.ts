@@ -342,3 +342,35 @@ export async function restoreGitCommit(
   if (!res.ok) throw new Error(data.error || "Failed to restore commit");
   return data;
 }
+
+export async function fetchOllamaTagsBridge(baseUrl: string): Promise<string[]> {
+  const res = await fetch("/api/ai/ollama/tags", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ baseUrl }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Ollama tags failed (${res.status})`);
+  return Array.isArray(data.models) ? data.models : [];
+}
+
+export async function chatOllamaBridge(args: {
+  baseUrl: string;
+  model: string;
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  signal?: AbortSignal;
+}): Promise<unknown> {
+  const res = await fetch("/api/ai/ollama/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      baseUrl: args.baseUrl,
+      model: args.model,
+      messages: args.messages,
+    }),
+    signal: args.signal,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error?.message || data.error || `Ollama bridge failed (${res.status})`);
+  return data;
+}

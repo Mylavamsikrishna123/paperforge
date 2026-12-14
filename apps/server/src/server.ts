@@ -598,6 +598,76 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
+        // Strictly loopback keyless bridge for local Ollama when browser CORS blocks 127.0.0.1:11434
+        if (method === "POST" && (pathname === "/api/ai/ollama/tags" || pathname === "/api/ai/ollama/chat")) {
+          const body = await readJsonBody(req);
+          if ("apiKey" in body || "authorization" in body || "x-api-key" in body) {
+            throw new BadRequestError("Cloud API keys must stay in browser storage and never be sent to the server.");
+          }
+          const rawBase = typeof body.baseUrl === "string" && body.baseUrl.trim()
+            ? body.baseUrl.trim()
+            : "http://127.0.0.1:11434";
+          let parsedBase: URL;
+          try {
+            parsedBase = new URL(rawBase);
+          } catch {
+            throw new BadRequestError("Invalid local Ollama URL.");
+          }
+          if ((parsedBase.protocol !== "http:" && parsedBase.protocol !== "https:") || parsedBase.username || parsedBase.password) {
+            throw new BadRequestError("Ollama bridge only accepts http(s) loopback URLs without credentials.");
+          }
+          const host = parsedBase.hostname.toLowerCase();
+          if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
+            throw new BadRequestError("Ollama bridge only connects to local loopback (127.0.0.1 or localhost).");
+          }
+          const cleanBase = `${parsedBase.protocol}//${parsedBase.host}`;
+
+          if (pathname === "/api/ai/ollama/tags") {
+            let upstream: Response;
+            try {
+              upstream = await fetch(`${cleanBase}/api/tags`, { signal: AbortSignal.timeout(10_000) });
+            } catch (err) {
+              sendJson(res, 502, {
+                error: `Cannot reach local Ollama at ${cleanBase}: ${err instanceof Error ? err.message : String(err)}`,
+              });
+              return;
+            }
+            const payload = (await upstream.json().catch(() => ({}))) as { models?: Array<{ name?: string }> };
+            if (!upstream.ok) {
+              sendJson(res, upstream.status, payload);
+              return;
+            }
+            const models = (payload.models ?? [])
+              .map((m) => (typeof m.name === "string" ? m.name.trim() : ""))
+              .filter(Boolean);
+            sendJson(res, 200, { models });
+            return;
+          }
+
+          const model = typeof body.model === "string" ? body.model.trim() : "";
+          const messages = Array.isArray(body.messages) ? body.messages : [];
+          if (!model || messages.length === 0) {
+            throw new BadRequestError("model and messages are required.");
+          }
+          let upstream: Response;
+          try {
+            upstream = await fetch(`${cleanBase}/api/chat`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ model, stream: false, messages }),
+              signal: AbortSignal.timeout(60_000),
+            });
+          } catch (err) {
+            sendJson(res, 502, {
+              error: `Cannot reach local Ollama at ${cleanBase}: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            return;
+          }
+          const payload = await upstream.json().catch(() => ({ error: "Invalid JSON from local Ollama" }));
+          sendJson(res, upstream.status, payload);
+          return;
+        }
+
         sendJson(res, 404, { error: `Unknown API route: ${pathname}` });
         return;
       }

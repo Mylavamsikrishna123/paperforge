@@ -22,7 +22,9 @@ import {
   type HealthResponse,
   type TemplateInfo,
 } from "./api";
+import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
+import { AiSettingsModal } from "./components/AiSettingsModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type JumpTarget } from "./components/LatexEditor";
@@ -68,6 +70,8 @@ export function App() {
   const [overwriteTemplate, setOverwriteTemplate] = useState(true);
   const [gitModalOpen, setGitModalOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
@@ -611,6 +615,14 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
+            onClick={() => setAiModalOpen(true)}
+            title="Configure Claude, OpenAI, Gemini (BYOK) or local Ollama models"
+          >
+            AI Settings
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={handleExportDocx}
             disabled={exporting || !activeFile}
             title="Convert LaTeX to Word (.docx) via Pandoc"
@@ -921,6 +933,16 @@ export function App() {
           }
           setStatusMsg(`Restored commit ${res.hash.slice(0, 7)}`);
         }}
+      />
+
+      <AiSettingsModal
+        open={aiModalOpen}
+        settings={aiSettings}
+        onChangeSettings={(next) => {
+          setAiSettings(next);
+          saveAiSettings(next);
+        }}
+        onClose={() => setAiModalOpen(false)}
       />
     </div>
   );
