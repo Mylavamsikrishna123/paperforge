@@ -228,6 +228,7 @@ export async function compileLatexProject(options: {
   await fs.mkdir(outDir, { recursive: true });
   const stem = path.basename(options.entryFile, path.extname(options.entryFile));
   const readKeptTexLog = async () => fs.readFile(path.join(outDir, `${stem}.log`), "utf8").catch(() => "");
+  const effectiveTimeoutMs = options.timeoutMs ?? MAX_COMPILE_TIMEOUT_MS;
 
   try {
     const staged = await stageProjectDirectory(options.projectRoot, stageDir);
@@ -246,7 +247,7 @@ export async function compileLatexProject(options: {
       [...prefixArgs, "--untrusted", "--synctex", "--keep-logs", "--outdir", outDir, stagedEntry],
       {
         cwd: stageDir,
-        timeout: options.timeoutMs ?? MAX_COMPILE_TIMEOUT_MS,
+        timeout: effectiveTimeoutMs,
         maxBuffer: 4 * 1024 * 1024,
         signal: options.signal,
         windowsHide: true,
@@ -286,7 +287,12 @@ export async function compileLatexProject(options: {
       diagnostics: parseTexDiagnostics(combinedLog, options.entryFile, stageDir),
     };
   } catch (err) {
-    const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    const nodeErr = err as NodeJS.ErrnoException & {
+      stdout?: string;
+      stderr?: string;
+      killed?: boolean;
+      signal?: NodeJS.Signals | null;
+    };
     const durationMs = Date.now() - started;
 
     if (nodeErr.name === "AbortError" || nodeErr.code === "ABORT_ERR" || options.signal?.aborted) {
@@ -296,6 +302,25 @@ export async function compileLatexProject(options: {
         durationMs,
         log: "Compile canceled.",
         diagnostics: [],
+      };
+    }
+
+    if (nodeErr.killed && (nodeErr.signal === "SIGTERM" || nodeErr.signal === "SIGKILL")) {
+      const secs = Math.round(effectiveTimeoutMs / 1000);
+      return {
+        ok: false,
+        durationMs,
+        log: `Compile timed out after ${secs}s.`,
+        diagnostics: [
+          {
+            file: options.entryFile,
+            line: null,
+            column: 1,
+            severity: "error",
+            message: "Compile timed out",
+            raw: `Compile timed out after ${secs}s (limit ${effectiveTimeoutMs} ms).`,
+          },
+        ],
       };
     }
 
@@ -469,7 +494,12 @@ export async function exportDocxProject(options: {
       log: [stdout, stderr].filter(Boolean).join("\n"),
     };
   } catch (err) {
-    const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
+    const nodeErr = err as NodeJS.ErrnoException & {
+      stdout?: string;
+      stderr?: string;
+      killed?: boolean;
+      signal?: NodeJS.Signals | null;
+    };
     const durationMs = Date.now() - started;
     if (nodeErr.code === "ENOENT") {
       return {

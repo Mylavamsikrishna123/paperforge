@@ -38,12 +38,16 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
   const [activeFlash, setActiveFlash] = useState<PdfHighlightTarget | null>(null);
   const onPageClickRef = useRef(onPageClick);
   onPageClickRef.current = onPageClick;
+  const prevZoomRef = useRef(zoom);
 
   useEffect(() => {
     let cancelled = false;
     const renderTasks: Array<{ cancel: () => void }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
     const prevScrollTop = scrollRef.current?.scrollTop ?? 0;
+    const prevScrollLeft = scrollRef.current?.scrollLeft ?? 0;
+    const prevZoom = prevZoomRef.current;
+    prevZoomRef.current = zoom;
 
     (async () => {
       try {
@@ -61,12 +65,14 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
         }
         setPageSizes(sizes);
 
-        // Wait one animation frame for <canvas> refs to mount
+        // Wait one animation frame for <canvas> wrappers to mount at new page sizes
         await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
         if (cancelled) return;
 
-        if (scrollRef.current && prevScrollTop > 0) {
-          scrollRef.current.scrollTop = prevScrollTop;
+        if (scrollRef.current && (prevScrollTop > 0 || prevScrollLeft > 0)) {
+          const scaleFactor = prevZoom > 0 && prevZoom !== zoom ? zoom / prevZoom : 1;
+          scrollRef.current.scrollTop = Math.round(prevScrollTop * scaleFactor);
+          scrollRef.current.scrollLeft = Math.round(prevScrollLeft * scaleFactor);
         }
 
         const dpr = Math.min(window.devicePixelRatio || 1, 2);

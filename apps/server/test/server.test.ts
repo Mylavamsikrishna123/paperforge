@@ -922,3 +922,54 @@ test("Static build serving sets JavaScript MIME type for .mjs PDF.js workers", a
     await fs.rm(statDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("Server enforces compile timeout on infinite TeX loop and returns timeout diagnostic", async () => {
+  assert.equal(MAX_COMPILE_TIMEOUT_MS, 60_000);
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-timeout-"));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-timeout-bin-"));
+  try {
+    await fs.writeFile(
+      path.join(ws, "loop.tex"),
+      "\\documentclass{article}\n\\begin{document}\n\\loop\\iftrue\\repeat\n\\end{document}\n",
+      "utf8"
+    );
+
+    const tectonicProbe = await probeBinary("tectonic", ["--version"]);
+    const slowScript = path.join(binDir, "hang-tectonic.mjs");
+    if (!tectonicProbe.available) {
+      await fs.writeFile(slowScript, "setTimeout(() => {}, 30_000);\n", "utf8");
+    }
+
+    await withServer(
+      {
+        projectRoot: ws,
+        compileTimeoutMs: 1200,
+        tectonicBin: tectonicProbe.available ? "tectonic" : process.execPath,
+        tectonicPrefixArgs: tectonicProbe.available ? [] : [slowScript],
+      },
+      async (base) => {
+        const startedAt = Date.now();
+        const res = await fetch(`${base}/api/compile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entry: "loop.tex" }),
+        });
+        const elapsed = Date.now() - startedAt;
+
+        assert.equal(res.status, 422);
+        const body = (await res.json()) as {
+          ok: boolean;
+          diagnostics: Array<{ file: string; line: number | null; severity: string; message: string }>;
+        };
+        assert.equal(body.ok, false);
+        assert.equal(body.diagnostics[0]?.message, "Compile timed out");
+        assert.equal(body.diagnostics[0]?.severity, "error");
+        assert.equal(body.diagnostics[0]?.file, "loop.tex");
+        assert(elapsed < 10_000, `Expected timeout within configured limit, took ${elapsed}ms`);
+      }
+    );
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

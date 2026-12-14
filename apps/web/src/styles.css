@@ -99,6 +99,7 @@ html, body, #root {
   font-size: 0.76rem;
   color: var(--muted);
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .btn {
@@ -392,6 +393,35 @@ html, body, #root {
   flex: 1;
   min-height: 0;
   display: flex;
+}
+
+.preview-container {
+  flex-direction: column;
+}
+
+.stale-pdf-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-bottom: 1px solid #fde68a;
+  font-size: 0.76rem;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.stale-pdf-banner-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .cm-host {

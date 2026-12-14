@@ -205,12 +205,14 @@ export interface PaperForgeServerOptions {
   tectonicPrefixArgs?: string[];
   pandocBin?: string;
   pandocPrefixArgs?: string[];
+  compileTimeoutMs?: number;
 }
 
 export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
-  const state: { projectRoot: string; lastSynctex: SyncTexIndex | null } = {
+  const state: { projectRoot: string; lastSynctex: SyncTexIndex | null; activeCompile: AbortController | null } = {
     projectRoot: path.resolve(options.projectRoot),
     lastSynctex: null,
+    activeCompile: null,
   };
   const templatesDir = options.templatesDir ? path.resolve(options.templatesDir) : undefined;
   const tectonicBin = options.tectonicBin;
@@ -397,7 +399,9 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
           const entry = String(body.entry || defaultEntry);
 
+          state.activeCompile?.abort();
           const ac = new AbortController();
+          state.activeCompile = ac;
           const onClose = () => {
             if (!res.writableEnded) ac.abort();
           };
@@ -410,10 +414,12 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
               entryFile: entry,
               tectonicBin,
               tectonicPrefixArgs,
+              timeoutMs: options.compileTimeoutMs,
               signal: ac.signal,
             });
           } finally {
             res.off("close", onClose);
+            if (state.activeCompile === ac) state.activeCompile = null;
           }
 
           if (result.aborted || res.writableEnded) {
