@@ -31,6 +31,7 @@ import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
 import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
+import { VisualEditor } from "./components/VisualEditor";
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
 
@@ -79,6 +80,7 @@ export function App() {
   const [aiEditDiagnostic, setAiEditDiagnostic] = useState<CompileDiagnostic | null>(null);
   const [editorSelection, setEditorSelection] = useState<EditorSelectionInfo | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
+  const [editorMode, setEditorMode] = useState<"latex" | "visual">("latex");
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
@@ -719,6 +721,27 @@ export function App() {
                   builds {entryFile}
                 </span>
               )}
+              {activeFile && activeFile.toLowerCase().endsWith(".tex") && (
+                <div className="mode-switch" role="group" aria-label="Editor mode">
+                  <button
+                    type="button"
+                    className={`mode-btn ${editorMode === "latex" ? "active" : ""}`}
+                    onClick={() => setEditorMode("latex")}
+                    aria-pressed={editorMode === "latex"}
+                  >
+                    LaTeX
+                  </button>
+                  <button
+                    type="button"
+                    className={`mode-btn ${editorMode === "visual" ? "active" : ""}`}
+                    onClick={() => setEditorMode("visual")}
+                    aria-pressed={editorMode === "visual"}
+                    title="WYSIWYG Visual mode backed by ProseMirror"
+                  >
+                    Visual
+                  </button>
+                </div>
+              )}
               {synctexAvailable && activeFile.endsWith(".tex") && (
                 <button
                   type="button"
@@ -733,7 +756,7 @@ export function App() {
                 <button
                   type="button"
                   className="file-tree-add-btn"
-                  onClick={() => setAiEditOpen(true)}
+                  onClick={() => void handleOpenAiResearch("tighten", null)}
                   title="Tighten, fix grammar, or convert selection with AI diff preview (Ctrl+Shift+K)"
                 >
                   AI Diff Selection ({editorSelection.startLine}–{editorSelection.endLine})
@@ -757,19 +780,29 @@ export function App() {
             />
             <div className="editor-container">
               {activeFile ? (
-                <LatexEditor
-                  filePath={activeFile}
-                  value={content}
-                  diagnostics={diagnostics}
-                  jumpTarget={jumpTarget}
-                  onChange={setContent}
-                  onSave={handleSaveAndCompile}
-                  onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
-                  onCursorLineChange={setCursorLine}
-                  onSelectionChange={setEditorSelection}
-                  onSyncToPdf={handleSyncToPdf}
-                  onOpenAiEdit={() => void handleOpenAiResearch("tighten", null)}
-                />
+                editorMode === "visual" && activeFile.toLowerCase().endsWith(".tex") ? (
+                  <VisualEditor
+                    filePath={activeFile}
+                    value={content}
+                    onChange={setContent}
+                    onSave={handleSaveAndCompile}
+                    onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
+                  />
+                ) : (
+                  <LatexEditor
+                    filePath={activeFile}
+                    value={content}
+                    diagnostics={diagnostics}
+                    jumpTarget={jumpTarget}
+                    onChange={setContent}
+                    onSave={handleSaveAndCompile}
+                    onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
+                    onCursorLineChange={setCursorLine}
+                    onSelectionChange={setEditorSelection}
+                    onSyncToPdf={handleSyncToPdf}
+                    onOpenAiEdit={() => void handleOpenAiResearch("tighten", null)}
+                  />
+                )
               ) : (
                 <div className="empty-state">No editable `.tex` / `.bib` / `.cls` / `.sty` files found in this folder.</div>
               )}
