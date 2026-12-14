@@ -1,14 +1,28 @@
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import {
+  CommentInputError,
+  addProjectComment,
+  deleteProjectComment,
+  loadProjectComments,
+  replyToProjectComment,
+  setProjectCommentResolved,
+} from "./comments.ts";
 import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
 import {
   GitInputError,
   commitProjectChanges,
+  configureGitRemote,
   ensureProjectGitRepo,
   getCommitDiff,
+  getConflictedFileDetails,
   getGitStatus,
+  pullAndMergeRemote,
+  pushGitBranch,
+  resolveConflictedFile,
   restoreCommitVersion,
+  type ConflictChoice,
 } from "./git.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
 import { forwardSyncLookup, reverseSyncLookup, type SyncTexIndex } from "./synctex.ts";
@@ -660,6 +674,94 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           return;
         }
 
+        if (method === "POST" && pathname === "/api/git/remote") {
+          const body = await readJsonBody(req);
+          await configureGitRemote(state.projectRoot, String(body.url || ""));
+          sendJson(res, 200, { ok: true, status: await getGitStatus(state.projectRoot) });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/pull") {
+          const outcome = await pullAndMergeRemote(state.projectRoot);
+          state.lastSynctex = null;
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          const status = await getGitStatus(state.projectRoot);
+          sendJson(res, outcome.ok ? 200 : 409, { ...outcome, files, entryFile, status });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/push") {
+          const outcome = await pushGitBranch(state.projectRoot);
+          const status = await getGitStatus(state.projectRoot);
+          sendJson(res, 200, { ...outcome, status });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/git/conflicts") {
+          const relPath = reqUrl.searchParams.get("path") || "";
+          const details = await getConflictedFileDetails(state.projectRoot, relPath);
+          sendJson(res, 200, details);
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/git/resolve-conflict") {
+          const body = await readJsonBody(req);
+          const relPath = String(body.path || "");
+          const choices = Array.isArray(body.choices) ? (body.choices as ConflictChoice[]) : undefined;
+          const resolvedContent = typeof body.resolvedContent === "string" ? body.resolvedContent : undefined;
+          const status = await resolveConflictedFile(state.projectRoot, relPath, { choices, resolvedContent });
+          const files = await listProjectFiles(state.projectRoot);
+          const entryFile = await detectMainTex(state.projectRoot, files);
+          sendJson(res, 200, { ok: true, files, entryFile, status });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/comments") {
+          sendJson(res, 200, { comments: await loadProjectComments(state.projectRoot) });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/comments") {
+          const body = await readJsonBody(req);
+          const outcome = await addProjectComment(state.projectRoot, {
+            file: String(body.file || ""),
+            line: Number(body.line || 1),
+            author: String(body.author || "Coauthor"),
+            body: String(body.body || ""),
+          });
+          sendJson(res, 200, { ok: true, ...outcome });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/comments/reply") {
+          const body = await readJsonBody(req);
+          const comments = await replyToProjectComment(state.projectRoot, String(body.id || ""), {
+            author: String(body.author || "Coauthor"),
+            body: String(body.body || ""),
+          });
+          sendJson(res, 200, { ok: true, comments });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/comments/resolve") {
+          const body = await readJsonBody(req);
+          const comments = await setProjectCommentResolved(
+            state.projectRoot,
+            String(body.id || ""),
+            Boolean(body.resolved)
+          );
+          sendJson(res, 200, { ok: true, comments });
+          return;
+        }
+
+        if (method === "DELETE" && pathname === "/api/comments") {
+          const id = reqUrl.searchParams.get("id") || "";
+          const comments = await deleteProjectComment(state.projectRoot, id);
+          sendJson(res, 200, { ok: true, comments });
+          return;
+        }
+
         // Strictly loopback keyless bridge for local Ollama when browser CORS blocks 127.0.0.1:11434
         if (method === "POST" && (pathname === "/api/ai/ollama/tags" || pathname === "/api/ai/ollama/chat")) {
           const body = await readJsonBody(req);
@@ -756,7 +858,8 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         err instanceof BadRequestError ||
         err instanceof BodyLimitError ||
         err instanceof ZipFormatError ||
-        err instanceof GitInputError
+        err instanceof GitInputError ||
+        err instanceof CommentInputError
       ) {
         sendJson(res, err.status, { error: err.message });
         return;

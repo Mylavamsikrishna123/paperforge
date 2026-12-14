@@ -298,8 +298,40 @@ export interface GitStatusReport {
   available: boolean;
   isRepo: boolean;
   branch: string | null;
+  remoteUrl: string | null;
+  ahead: number;
+  behind: number;
+  conflictedFiles: string[];
   changedFiles: GitChangedFile[];
   commits: GitCommitInfo[];
+}
+
+export interface ConflictBlock {
+  index: number;
+  oursLabel: string;
+  theirsLabel: string;
+  ours: string;
+  theirs: string;
+}
+
+export type ConflictChoice = "ours" | "theirs" | "both";
+
+export interface CommentReply {
+  id: string;
+  author: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ProjectComment {
+  id: string;
+  file: string;
+  line: number;
+  author: string;
+  body: string;
+  createdAt: string;
+  resolved: boolean;
+  replies: CommentReply[];
 }
 
 export async function fetchGitStatus(): Promise<GitStatusReport> {
@@ -396,4 +428,120 @@ export async function uploadProjectAsset(
 
 export function getProjectAssetUrl(relPath: string): string {
   return `/api/project/asset?path=${encodeURIComponent(relPath)}`;
+}
+
+export async function configureGitRemoteApi(url: string): Promise<{ ok: boolean; status: GitStatusReport }> {
+  const res = await fetch("/api/git/remote", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to save Git remote");
+  return data;
+}
+
+export async function pullGitRemoteApi(): Promise<{
+  ok: boolean;
+  conflicts: string[];
+  summary: string;
+  files: string[];
+  entryFile: string | null;
+  status: GitStatusReport;
+}> {
+  const res = await fetch("/api/git/pull", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok && res.status !== 409) throw new Error(data.error || "Git pull failed");
+  return data;
+}
+
+export async function pushGitRemoteApi(): Promise<{
+  ok: boolean;
+  branch: string;
+  summary: string;
+  status: GitStatusReport;
+}> {
+  const res = await fetch("/api/git/push", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Git push failed");
+  return data;
+}
+
+export async function fetchGitConflictsApi(
+  relPath: string
+): Promise<{ path: string; content: string; blocks: ConflictBlock[] }> {
+  const res = await fetch(`/api/git/conflicts?path=${encodeURIComponent(relPath)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to read conflict blocks");
+  return data;
+}
+
+export async function resolveGitConflictApi(payload: {
+  path: string;
+  choices?: ConflictChoice[];
+  resolvedContent?: string;
+}): Promise<{ ok: boolean; files: string[]; entryFile: string | null; status: GitStatusReport }> {
+  const res = await fetch("/api/git/resolve-conflict", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to resolve conflict");
+  return data;
+}
+
+export async function fetchCommentsApi(): Promise<ProjectComment[]> {
+  const res = await fetch("/api/comments");
+  if (!res.ok) throw new Error("Failed to load project comments");
+  const data = (await res.json()) as { comments?: ProjectComment[] };
+  return data.comments ?? [];
+}
+
+export async function addCommentApi(input: {
+  file: string;
+  line: number;
+  author: string;
+  body: string;
+}): Promise<ProjectComment[]> {
+  const res = await fetch("/api/comments", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to add comment");
+  return data.comments ?? [];
+}
+
+export async function replyCommentApi(
+  id: string,
+  input: { author: string; body: string }
+): Promise<ProjectComment[]> {
+  const res = await fetch("/api/comments/reply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, ...input }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to add reply");
+  return data.comments ?? [];
+}
+
+export async function resolveCommentApi(id: string, resolved: boolean): Promise<ProjectComment[]> {
+  const res = await fetch("/api/comments/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, resolved }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to update comment");
+  return data.comments ?? [];
+}
+
+export async function deleteCommentApi(id: string): Promise<ProjectComment[]> {
+  const res = await fetch(`/api/comments?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to delete comment");
+  return data.comments ?? [];
 }

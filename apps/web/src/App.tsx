@@ -6,6 +6,7 @@ import {
   exportDocx,
   exportProjectZip,
   fetchGitStatus,
+  fetchCommentsApi,
   fetchHealth,
   fetchTemplates,
   forwardSynctex,
@@ -20,6 +21,7 @@ import {
   type CompileOutcome,
   type GitStatusReport,
   type HealthResponse,
+  type ProjectComment,
   type TemplateInfo,
 } from "./api";
 import type { AiEditPresetId } from "./aiDiff";
@@ -27,6 +29,7 @@ import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
 import { AiEditModal } from "./components/AiEditModal";
 import { AiSettingsModal } from "./components/AiSettingsModal";
+import { CommentsModal } from "./components/CommentsModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
@@ -74,6 +77,8 @@ export function App() {
   const [overwriteTemplate, setOverwriteTemplate] = useState(true);
   const [gitModalOpen, setGitModalOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
+  const [commentsModalOpen, setCommentsModalOpen] = useState(false);
+  const [comments, setComments] = useState<ProjectComment[]>([]);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiEditOpen, setAiEditOpen] = useState(false);
   const [aiEditInitialPreset, setAiEditInitialPreset] = useState<AiEditPresetId>("tighten");
@@ -239,16 +244,18 @@ export function App() {
     let active = true;
     (async () => {
       try {
-        const [h, listing, tpls, gs] = await Promise.all([
+        const [h, listing, tpls, gs, initialComments] = await Promise.all([
           fetchHealth(),
           listFiles(),
           fetchTemplates(),
           fetchGitStatus().catch(() => null),
+          fetchCommentsApi().catch(() => []),
         ]);
         if (!active) return;
         setHealth(h);
         setTemplates(tpls);
         if (gs) setGitStatus(gs);
+        setComments(initialComments);
         setProjectRoot(listing.projectRoot);
         setFolderInput(listing.projectRoot);
         setFiles(listing.files);
@@ -631,16 +638,29 @@ export function App() {
           </button>
           <button
             type="button"
-            className="btn btn-secondary"
+            className={`btn ${gitStatus?.conflictedFiles?.length ? "btn-danger" : "btn-secondary"}`}
             onClick={() => {
               void fetchGitStatus().then(setGitStatus).catch(() => {});
               setGitModalOpen(true);
             }}
-            title="Git commit, history, diff & version restore"
+            title="Git sync, pull/push, conflict resolver & version restore"
           >
-            {gitStatus?.isRepo && gitStatus.changedFiles.length > 0
-              ? `Git (${gitStatus.changedFiles.length})`
-              : "Git"}
+            {gitStatus?.conflictedFiles?.length
+              ? `Git (${gitStatus.conflictedFiles.length} conflict)`
+              : gitStatus?.isRepo && gitStatus.changedFiles.length > 0
+                ? `Git (${gitStatus.changedFiles.length})`
+                : "Git"}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setCommentsModalOpen(true)}
+            disabled={!activeFile}
+            title="View & add Git-synced review comments anchored to lines"
+          >
+            {comments.filter((c) => !c.resolved).length > 0
+              ? `Comments (${comments.filter((c) => !c.resolved).length})`
+              : "Comments"}
           </button>
           <button
             type="button"
@@ -1020,6 +1040,16 @@ export function App() {
           }
         }}
         onStatusUpdated={(nextStatus) => setGitStatus(nextStatus)}
+        onSyncedWorkspace={async (res) => {
+          setFiles(res.files);
+          setEntryFile(res.entryFile);
+          setGitStatus(res.status);
+          void fetchCommentsApi().then(setComments).catch(() => {});
+          const next = res.files.includes(activeFile) ? activeFile : res.entryFile || res.files[0];
+          if (next) {
+            await loadFileIntoEditor(next, true);
+          }
+        }}
         onRestored={async (res) => {
           resetCompileState();
           setFiles(res.files);
@@ -1048,6 +1078,24 @@ export function App() {
           saveAiSettings(next);
         }}
         onClose={() => setAiModalOpen(false)}
+      />
+
+      <CommentsModal
+        open={commentsModalOpen}
+        activeFile={activeFile}
+        cursorLine={cursorLine}
+        comments={comments}
+        onCommentsUpdated={setComments}
+        onJumpToLine={(file, line) => {
+          void handleJumpToDiagnostic({
+            file,
+            line,
+            column: 1,
+            severity: "info",
+            message: "Comment location",
+          });
+        }}
+        onClose={() => setCommentsModalOpen(false)}
       />
 
       <AiEditModal
