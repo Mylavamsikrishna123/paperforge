@@ -27,3 +27,11 @@ See also [known-conversion-limits.md](./known-conversion-limits.md) for the hist
 - **Compile limits:** Isolated temp-directory staging caps project inputs at **50 MB**, compiled PDFs at **50 MB**, and execution time at **60 seconds** (`MAX_COMPILE_TIMEOUT_MS`).
 - **ZIP archive bounds:** Imports are capped at **25 MB** compressed, **50 MB** uncompressed, and **250 entries**; ZIP64 and encrypted archives are rejected cleanly.
 - **First-run package fetches:** Tectonic requires internet access on the *first* compile of a newly referenced CTAN package (`relay.fullyjustified.net`). Subsequent compiles reuse the local Tectonic cache (`~/.cache/Tectonic` on Linux/Docker, `%LOCALAPPDATA%\Tectonic` on Windows).
+
+---
+
+## 3. Visual Mode, AI Assistant & Collaboration Boundaries
+
+- **Visual Mode subset:** Supports `\section`/`\subsection`/`\subsubsection`, paragraphs, `\textbf`/`\textit`/`\emph`/`\texttt`, inline/display math (`KaTeX`), `itemize`/`enumerate`, figures, simple `tabular`/`booktabs` tables, citations, and cross-references. Complex environments (`\begin{tikzpicture}`, `IEEEkeywords`, custom macros, preamble, `.bib` files) remain intact as **Raw LaTeX Blocks** ([visual-mode-spec.md](./visual-mode-spec.md)).
+- **BYOK AI keys & browser CORS:** Cloud API keys stay strictly in browser `localStorage` and are sent directly to Anthropic/OpenAI/Gemini (never to PaperForge's backend). Keyless local Ollama falls back through `/api/ai/ollama/*` (restricted to `127.0.0.1` / `localhost`).
+- **Yjs live sync state:** The Yjs WebSocket sync server holds ephemeral in-memory CRDT room state only (`4 MB` max frame size); collaborators still save and compile `.tex` files locally and should front public deployments with TLS (`wss://`) and `SYNC_TOKEN` ([self-hosting-sync.md](./self-hosting-sync.md)).
