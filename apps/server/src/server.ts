@@ -425,11 +425,25 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
           if (result.ok && result.pdf) {
             state.lastSynctex = result.synctex || null;
+            const synctexAvail = state.lastSynctex ? "1" : "0";
+            if (body.format === "json") {
+              sendJson(res, 200, {
+                ok: true,
+                durationMs: result.durationMs,
+                synctexAvailable: Boolean(state.lastSynctex),
+                diagnostics: result.diagnostics,
+                log: result.log,
+                pdfBase64: result.pdf.toString("base64"),
+              });
+              return;
+            }
+            const encodedDiags = Buffer.from(JSON.stringify(result.diagnostics), "utf8").toString("base64");
             res.writeHead(200, {
               "Content-Type": "application/pdf",
               "Content-Length": String(result.pdf.length),
               "X-Compile-Duration-Ms": String(result.durationMs),
-              "X-SyncTeX-Available": state.lastSynctex ? "1" : "0",
+              "X-SyncTeX-Available": synctexAvail,
+              ...(encodedDiags.length <= 8192 ? { "X-Compile-Diagnostics": encodedDiags } : {}),
               "Cache-Control": "no-store",
             });
             res.end(result.pdf);

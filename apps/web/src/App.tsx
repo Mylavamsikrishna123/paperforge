@@ -122,9 +122,9 @@ export function App() {
         if (res.ok) {
           const url = URL.createObjectURL(res.pdfBlob);
           revokePdf(url);
-          setDiagnostics([]);
-          setShowErrorPanel(false);
-          setCompileLog("");
+          setDiagnostics(res.diagnostics);
+          setShowErrorPanel(res.diagnostics.some((d) => d.severity === "error"));
+          setCompileLog(res.log);
           setMissingBinary(null);
           setSynctexAvailable(res.synctexAvailable);
           setCompileState("ok");
@@ -428,14 +428,26 @@ export function App() {
   };
 
   const errorCount = diagnostics.filter((d) => d.severity === "error").length;
+  const warningCount = diagnostics.filter((d) => d.severity === "warning").length;
+  const diagnosticBadgeLabel = [
+    errorCount > 0 ? `${errorCount} error${errorCount === 1 ? "" : "s"}` : "",
+    warningCount > 0 ? `${warningCount} warning${warningCount === 1 ? "" : "s"}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ") || `${diagnostics.length} info`;
 
   const handleJumpToDiagnostic = async (diag: CompileDiagnostic) => {
+    const clean = diag.file.replace(/\\/g, "/").toLowerCase().replace(/\.tex$/i, "");
     const matchedFile =
-      files.find((f) => f === diag.file || f.endsWith(`/${diag.file}`) || diag.file.endsWith(f)) || activeFile;
+      files.find((f) => {
+        const nf = f.toLowerCase();
+        const sf = nf.replace(/\.tex$/i, "");
+        return nf === diag.file.toLowerCase() || sf === clean || nf.endsWith(`/${diag.file.toLowerCase()}`) || sf.endsWith(`/${clean}`);
+      }) || activeFile;
     if (matchedFile && matchedFile !== activeFile) {
       await loadFileIntoEditor(matchedFile);
     }
-    setJumpTarget({ file: matchedFile || diag.file, line: diag.line, seq: Date.now() });
+    setJumpTarget({ file: matchedFile || diag.file, line: diag.line ?? 1, seq: Date.now() });
   };
 
   const handleSyncToPdf = useCallback(
@@ -609,7 +621,7 @@ export function App() {
               aria-expanded={showErrorPanel}
               title="Toggle compiler error and warning panel"
             >
-              {errorCount > 0 ? `Errors (${errorCount})` : `Warnings (${diagnostics.length})`}
+              {diagnosticBadgeLabel}
             </button>
           )}
         </div>
@@ -674,7 +686,7 @@ export function App() {
             <aside className="error-panel" aria-label="Compiler diagnostics">
               <div className="error-panel-head">
                 <strong>
-                  Diagnostics ({diagnostics.length})
+                  Diagnostics ({diagnosticBadgeLabel})
                 </strong>
                 <div className="error-panel-actions">
                   {compileLog && (
@@ -705,10 +717,10 @@ export function App() {
                       onClick={() => handleJumpToDiagnostic(d)}
                     >
                       <span className={`diag-badge badge-${d.severity}`}>
-                        {d.severity === "error" ? "ERR" : "WARN"}
+                        {d.severity === "error" ? "ERR" : d.severity === "warning" ? "WARN" : "INFO"}
                       </span>
                       <code className="diag-loc">
-                        {d.file}:{d.line}
+                        {d.line !== null ? `${d.file}:${d.line}` : d.file}
                       </code>
                       <span className="diag-msg">{d.message}</span>
                     </button>
@@ -758,7 +770,7 @@ export function App() {
                       {diagnostics.map((d, idx) => (
                         <li key={idx}>
                           <code>
-                            {d.file}:{d.line}
+                            {d.line !== null ? `${d.file}:${d.line}` : d.file}
                           </code>{" "}
                           — {d.message}
                         </li>

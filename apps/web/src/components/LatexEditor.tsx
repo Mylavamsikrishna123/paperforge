@@ -117,15 +117,29 @@ export function LatexEditor({
     }
   }, [value]);
 
+function diagnosticMatchesFile(openPath: string, diagFile: string): boolean {
+  if (!diagFile) return true;
+  const a = openPath.replace(/\\/g, "/").toLowerCase();
+  const b = diagFile.replace(/\\/g, "/").toLowerCase();
+  const stripTex = (s: string) => s.replace(/\.tex$/i, "");
+  return (
+    a === b ||
+    a.endsWith(`/${b}`) ||
+    b.endsWith(`/${a}`) ||
+    stripTex(a) === stripTex(b) ||
+    stripTex(a).endsWith(`/${stripTex(b)}`)
+  );
+}
+
   // Map compile errors inline via CodeMirror lint diagnostics
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const doc = view.state.doc;
     const cmDiagnostics: Diagnostic[] = diagnostics
-      .filter((d) => !d.file || filePath.endsWith(d.file) || d.file.endsWith(filePath))
+      .filter((d) => diagnosticMatchesFile(filePath, d.file) && (d.line !== null || d.severity === "error"))
       .map((d) => {
-        const clampedLine = Math.min(Math.max(1, d.line), doc.lines);
+        const clampedLine = Math.min(Math.max(1, d.line ?? 1), doc.lines);
         const lineInfo = doc.line(clampedLine);
         return {
           from: lineInfo.from,
@@ -141,7 +155,7 @@ export function LatexEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !jumpTarget) return;
-    if (jumpTarget.file && !filePath.endsWith(jumpTarget.file) && !jumpTarget.file.endsWith(filePath)) return;
+    if (jumpTarget.file && !diagnosticMatchesFile(filePath, jumpTarget.file)) return;
     const doc = view.state.doc;
     const clamped = Math.min(Math.max(1, jumpTarget.line), doc.lines);
     const lineInfo = doc.line(clamped);

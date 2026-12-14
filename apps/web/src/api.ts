@@ -12,14 +12,22 @@ export interface HealthResponse {
 
 export interface CompileDiagnostic {
   file: string;
-  line: number;
+  line: number | null;
   column: number;
-  severity: "error" | "warning";
+  severity: "error" | "warning" | "info";
   message: string;
+  raw?: string;
 }
 
 export type CompileOutcome =
-  | { ok: true; pdfBlob: Blob; durationMs: number; synctexAvailable: boolean }
+  | {
+      ok: true;
+      pdfBlob: Blob;
+      durationMs: number;
+      synctexAvailable: boolean;
+      diagnostics: CompileDiagnostic[];
+      log: string;
+    }
   | {
       ok: false;
       aborted?: boolean;
@@ -113,7 +121,7 @@ export async function compileProject(entry: string, signal?: AbortSignal): Promi
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal,
-      body: JSON.stringify({ entry }),
+      body: JSON.stringify({ entry, format: "json" }),
     });
   } catch (err) {
     if ((err as Error)?.name === "AbortError") {
@@ -123,10 +131,31 @@ export async function compileProject(entry: string, signal?: AbortSignal): Promi
   }
 
   if (res.ok) {
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const payload = (await res.json()) as {
+        pdfBase64: string;
+        durationMs: number;
+        synctexAvailable: boolean;
+        diagnostics?: CompileDiagnostic[];
+        log?: string;
+      };
+      const binary = atob(payload.pdfBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return {
+        ok: true,
+        pdfBlob: new Blob([bytes], { type: "application/pdf" }),
+        durationMs: Number(payload.durationMs || 0),
+        synctexAvailable: Boolean(payload.synctexAvailable),
+        diagnostics: Array.isArray(payload.diagnostics) ? payload.diagnostics : [],
+        log: String(payload.log || ""),
+      };
+    }
     const pdfBlob = await res.blob();
     const durationMs = Number(res.headers.get("X-Compile-Duration-Ms") || 0);
     const synctexAvailable = res.headers.get("X-SyncTeX-Available") === "1";
-    return { ok: true, pdfBlob, durationMs, synctexAvailable };
+    return { ok: true, pdfBlob, durationMs, synctexAvailable, diagnostics: [], log: "" };
   }
 
   const data = await res.json().catch(() => ({}));

@@ -53,6 +53,7 @@ test("parseTexDiagnostics parses Tectonic and classic TeX errors", () => {
     column: 1,
     severity: "error",
     message: "Undefined control sequence.",
+    raw: "error: main.tex:14: Undefined control sequence.",
   });
   assert.equal(d1[1].severity, "warning");
 
@@ -754,13 +755,15 @@ test("parseTexDiagnostics handles Windows drive paths, staging normalization, co
   const diags = parseTexDiagnostics(winLog, "main.tex", stageDir);
   assert.equal(diags.length, 4);
   assert.equal(diags[0].severity, "error");
-  assert(diags[0].message.includes("File ended while scanning"));
+  assert.equal(diags[0].file, "main.tex");
+  assert.equal(diags[0].line, 18);
+  assert.equal(diags[0].message, "Missing } inserted.");
   assert.equal(diags[1].severity, "error");
-  assert.equal(diags[1].file, "refs.bib");
+  assert.equal(diags[1].line, null);
+  assert(diags[1].message.includes("File ended while scanning"));
   assert.equal(diags[2].severity, "error");
-  assert.equal(diags[2].file, "main.tex");
-  assert.equal(diags[2].line, 18);
-  assert.equal(diags[2].message, "Missing } inserted.");
+  assert.equal(diags[2].line, null);
+  assert.equal(diags[2].file, "refs.bib");
   assert.equal(diags[3].severity, "warning");
   assert.equal(diags[3].file, "sections/intro.tex");
   assert.equal(diags[3].line, 9);

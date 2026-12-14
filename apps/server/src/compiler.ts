@@ -5,8 +5,11 @@ import path from "node:path";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { prepareLatexForDocx } from "./docxPrep.ts";
+import { findUnclosedBraceLine, parseTexDiagnostics, type CompileDiagnostic, type DiagnosticSeverity } from "./logParser.ts";
 import { safeResolveInside } from "./security.ts";
 import { parseSyncTexContent, type SyncTexIndex } from "./synctex.ts";
+
+export { parseTexDiagnostics, type CompileDiagnostic, type DiagnosticSeverity };
 
 const execFileAsync = promisify(execFile);
 
@@ -71,17 +74,6 @@ export async function probeBinary(command: string, override?: string): Promise<B
   }
 }
 
-/**
- * Parse Tectonic / TeX CLI output into structured editor diagnostics.
- */
-export interface CompileDiagnostic {
-  file: string;
-  line: number;
-  column: number;
-  severity: "error" | "warning";
-  message: string;
-}
-
 export interface CompileResult {
   ok: boolean;
   aborted?: boolean;
@@ -91,106 +83,6 @@ export interface CompileResult {
   synctex?: SyncTexIndex;
   log: string;
   diagnostics: CompileDiagnostic[];
-}
-
-function pushUniqueDiagnostic(list: CompileDiagnostic[], diag: CompileDiagnostic): void {
-  const exists = list.some(
-    (d) => d.file === diag.file && d.line === diag.line && d.severity === diag.severity && d.message === diag.message
-  );
-  if (!exists) list.push(diag);
-}
-
-function normalizeDiagnosticFile(rawFile: string, stageDir?: string): string {
-  const cleaned = rawFile.trim().replace(/\\/g, "/");
-  if (stageDir) {
-    const normStage = stageDir.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (cleaned.toLowerCase().startsWith(normStage.toLowerCase() + "/")) {
-      return cleaned.slice(normStage.length + 1);
-    }
-  }
-  return cleaned.replace(/^\.\//, "");
-}
-
-/**
- * Parse Tectonic / TeX CLI output into structured, deduplicated editor diagnostics.
- */
-export function parseTexDiagnostics(logText: string, defaultFile: string, stageDir?: string): CompileDiagnostic[] {
-  const diagnostics: CompileDiagnostic[] = [];
-  const lines = logText.split(/\r?\n/);
-
-  const tectonicErrRe = /^(error|warning):\s+((?:[A-Za-z]:)?[^:\n]+):(\d+):(?:\d+:)?\s*(.+)$/i;
-  const tectonicNoLineRe = /^(error|warning):\s+((?:[A-Za-z]:)?[^:\n]+\.(?:tex|bib|cls|sty)):\s*(.+)$/i;
-  let pendingBangError: string | null = null;
-
-  const flushPendingBang = () => {
-    if (!pendingBangError) return;
-    if (!diagnostics.some((d) => d.message === pendingBangError)) {
-      pushUniqueDiagnostic(diagnostics, {
-        file: defaultFile,
-        line: 1,
-        column: 1,
-        severity: "error",
-        message: pendingBangError,
-      });
-    }
-    pendingBangError = null;
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    const tm = tectonicErrRe.exec(line);
-    if (tm) {
-      flushPendingBang();
-      pushUniqueDiagnostic(diagnostics, {
-        file: normalizeDiagnosticFile(tm[2], stageDir),
-        line: Math.max(1, Number(tm[3]) || 1),
-        column: 1,
-        severity: tm[1].toLowerCase() === "warning" ? "warning" : "error",
-        message: tm[4].trim(),
-      });
-      continue;
-    }
-
-    const nlm = tectonicNoLineRe.exec(line);
-    if (nlm) {
-      flushPendingBang();
-      pushUniqueDiagnostic(diagnostics, {
-        file: normalizeDiagnosticFile(nlm[2], stageDir),
-        line: 1,
-        column: 1,
-        severity: nlm[1].toLowerCase() === "warning" ? "warning" : "error",
-        message: nlm[3].trim(),
-      });
-      continue;
-    }
-
-    if (line.startsWith("! ")) {
-      flushPendingBang();
-      pendingBangError = line.slice(2).trim();
-      continue;
-    }
-
-    const lineNumMatch = /^l\.(\d+)\b(.*)$/.exec(line);
-    if (lineNumMatch && pendingBangError) {
-      const parsedLine = Math.max(1, Number(lineNumMatch[1]) || 1);
-      const ctx = lineNumMatch[2].trim();
-      const baseDup = diagnostics.some((d) => d.line === parsedLine && d.message === pendingBangError);
-      if (!baseDup) {
-        pushUniqueDiagnostic(diagnostics, {
-          file: defaultFile,
-          line: parsedLine,
-          column: 1,
-          severity: "error",
-          message: ctx ? `${pendingBangError} (${ctx})` : pendingBangError,
-        });
-      }
-      pendingBangError = null;
-    }
-  }
-
-  flushPendingBang();
-
-  return diagnostics.sort((a, b) => (a.severity === b.severity ? a.line - b.line : a.severity === "error" ? -1 : 1));
 }
 
 export const MAX_COMPILE_TIMEOUT_MS = 60_000;
@@ -220,6 +112,13 @@ function isUnsafeTexTarget(rawTarget: string): boolean {
   return normalized.split("/").some((seg) => seg === "..");
 }
 
+function pushUniqueDiagnostic(list: CompileDiagnostic[], diag: CompileDiagnostic): void {
+  const exists = list.some(
+    (d) => d.file === diag.file && d.line === diag.line && d.severity === diag.severity && d.message === diag.message
+  );
+  if (!exists) list.push(diag);
+}
+
 /**
  * Scan TeX sources for shell-escape (`\write18`) or host-filesystem escapes before compilation.
  */
@@ -230,7 +129,8 @@ export function scanTexSecurity(relFile: string, content: string): CompileDiagno
   const streamRe = /\\open(?:in|out)(?![A-Za-z@])[^\n=]*=\s*(?:\{([^}]+)\}|([^\s%{}]+))/g;
 
   for (let idx = 0; idx < lines.length; idx++) {
-    const code = stripTexLineComment(lines[idx]);
+    const rawLine = lines[idx];
+    const code = stripTexLineComment(rawLine);
     if (!code) continue;
     const lineNo = idx + 1;
 
@@ -241,6 +141,7 @@ export function scanTexSecurity(relFile: string, content: string): CompileDiagno
         column: 1,
         severity: "error",
         message: "Security policy: \\write18 shell-escape is disabled.",
+        raw: rawLine,
       });
     }
 
@@ -259,6 +160,7 @@ export function scanTexSecurity(relFile: string, content: string): CompileDiagno
               column: 1,
               severity: "error",
               message: `Security policy: external or traversal path rejected (${item.trim()}).`,
+              raw: rawLine,
             });
           }
         }
@@ -324,6 +226,8 @@ export async function compileLatexProject(options: {
   const stageDir = path.join(workDir, "src");
   const outDir = path.join(workDir, "out");
   await fs.mkdir(outDir, { recursive: true });
+  const stem = path.basename(options.entryFile, path.extname(options.entryFile));
+  const readKeptTexLog = async () => fs.readFile(path.join(outDir, `${stem}.log`), "utf8").catch(() => "");
 
   try {
     const staged = await stageProjectDirectory(options.projectRoot, stageDir);
@@ -331,7 +235,7 @@ export async function compileLatexProject(options: {
       return {
         ok: false,
         durationMs: Date.now() - started,
-        log: staged.diagnostics.map((d) => `error: ${d.file}:${d.line}: ${d.message}`).join("\n"),
+        log: staged.diagnostics.map((d) => `error: ${d.file}:${d.line ?? 1}: ${d.message}`).join("\n"),
         diagnostics: staged.diagnostics,
       };
     }
@@ -349,8 +253,9 @@ export async function compileLatexProject(options: {
       }
     );
 
-    const log = [stdout, stderr].filter(Boolean).join("\n");
-    const stem = path.basename(stagedEntry, path.extname(stagedEntry));
+    const cliOut = [stdout, stderr].filter(Boolean).join("\n");
+    const texLog = await readKeptTexLog();
+    const combinedLog = [cliOut, texLog].filter(Boolean).join("\n");
     const pdfName = `${stem}.pdf`;
     const pdfPath = path.join(outDir, pdfName);
     const pdf = await fs.readFile(pdfPath);
@@ -377,8 +282,8 @@ export async function compileLatexProject(options: {
       durationMs: Date.now() - started,
       pdf,
       synctex,
-      log,
-      diagnostics: parseTexDiagnostics(log, options.entryFile, stageDir),
+      log: combinedLog,
+      diagnostics: parseTexDiagnostics(combinedLog, options.entryFile, stageDir),
     };
   } catch (err) {
     const nodeErr = err as NodeJS.ErrnoException & { stdout?: string; stderr?: string };
@@ -407,27 +312,43 @@ export async function compileLatexProject(options: {
             column: 1,
             severity: "error",
             message: "Tectonic is not installed or not on PATH. Install tectonic or run PaperForge with Docker.",
+            raw: `Tectonic binary '${bin}' was not found on PATH.`,
           },
         ],
       };
     }
 
     const streams = [nodeErr.stdout, nodeErr.stderr].filter(Boolean).join("\n");
-    const log = streams || nodeErr.message || "";
-    const parsed = parseTexDiagnostics(log, options.entryFile, stageDir);
+    const texLog = await readKeptTexLog();
+    const combinedLog = [streams, texLog].filter(Boolean).join("\n") || nodeErr.message || "";
+    const parsed = parseTexDiagnostics(combinedLog, options.entryFile, stageDir);
+
+    // Enrich EOF brace errors (`! File ended while scanning`) when TeX omits `l.<N>`
+    for (const d of parsed) {
+      if (d.severity === "error" && d.line === null && /File ended while scanning|Runaway argument/i.test(d.message)) {
+        try {
+          const targetPath = await safeResolveInside(stageDir, d.file);
+          const unclosedLine = findUnclosedBraceLine(await fs.readFile(targetPath, "utf8"));
+          if (unclosedLine !== null) d.line = unclosedLine;
+        } catch {
+          // Leave line: null if file is unreadable or outside stageDir
+        }
+      }
+    }
     return {
       ok: false,
       durationMs,
-      log,
+      log: combinedLog,
       diagnostics: parsed.length
         ? parsed
         : [
             {
               file: options.entryFile,
-              line: 1,
+              line: null,
               column: 1,
               severity: "error",
-              message: log.split(/\r?\n/).find((l) => l.trim()) || "LaTeX compilation failed.",
+              message: combinedLog.split(/\r?\n/).find((l) => l.trim()) || "LaTeX compilation failed.",
+              raw: combinedLog,
             },
           ],
     };

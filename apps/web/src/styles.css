@@ -570,6 +570,9 @@ html, body, #root {
 
 .badge-error { background: var(--err-bg); color: var(--err-fg); }
 .badge-warning { background: var(--warn-bg); color: var(--warn-fg); }
+.badge-info { background: #edf3f8; color: var(--accent); }
+.cm-lintRange-error { background-image: none; border-bottom: 2px wavy #d92d20; }
+.cm-lintRange-warning { background-image: none; border-bottom: 2px wavy #d97706; }
 .diag-loc { font-size: 0.74rem; color: var(--muted); flex-shrink: 0; }
 .diag-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
