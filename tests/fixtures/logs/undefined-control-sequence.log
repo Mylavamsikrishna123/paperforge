@@ -1,0 +1,8 @@
+note: Running TeX ...
+(main.tex (sections/method.tex
+! Undefined control sequence.
+l.18 \badMacro
+               argument
+)
+)
+error: sections/method.tex:18: Undefined control sequence.

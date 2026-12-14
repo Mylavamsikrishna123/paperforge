@@ -1,0 +1,8 @@
+note: Running TeX ...
+(main.tex
+! LaTeX Error: File `sections/missing.tex' not found.
+
+l.23 \input{sections/missing}
+                              ^^M
+)
+error: halted on potentially-recoverable error

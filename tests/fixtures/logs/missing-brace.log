@@ -1,0 +1,9 @@
+note: Running TeX ...
+(main.tex
+LaTeX2e <2021-11-15> patch level 1
+! File ended while scanning use of \textbf.
+<inserted text>
+                \par
+<*> main.tex
+l.42 \end{document}
+No pages of output.
