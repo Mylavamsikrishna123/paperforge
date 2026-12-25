@@ -7,6 +7,13 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
+FROM node:22-bookworm-slim AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/server/package.json ./apps/server/
+COPY apps/web/package.json ./apps/web/
+RUN npm ci --omit=dev --workspace=apps/server --include-workspace-root
+
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl fontconfig git pandoc \
@@ -17,6 +24,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=builder /app/package.json ./
+COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/apps/server/package.json ./apps/server/
 COPY --from=builder /app/apps/server/dist ./apps/server/dist
 COPY --from=builder /app/apps/web/dist ./apps/web/dist

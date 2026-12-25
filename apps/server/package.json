@@ -1,13 +1,13 @@
 {
   "name": "@paperforge/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "sync-server": "node dist/syncServerCli.js",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test --test-concurrency=4 test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
