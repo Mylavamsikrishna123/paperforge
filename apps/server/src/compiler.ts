@@ -360,22 +360,27 @@ export async function compileLatexProject(options: {
         }
       }
     }
+    if (!parsed.some((d) => d.severity === "error")) {
+      const errorLine =
+        combinedLog
+          .split(/\r?\n/)
+          .find((l) => /^error:|^!|\bfatal\b|\bfailed\b/i.test(l.trim()))
+          ?.trim() || "LaTeX compilation failed — check compiler log for details.";
+      parsed.unshift({
+        file: options.entryFile,
+        line: null,
+        column: 1,
+        severity: "error",
+        message: errorLine,
+        raw: errorLine,
+      });
+    }
+
     return {
       ok: false,
       durationMs,
       log: combinedLog,
-      diagnostics: parsed.length
-        ? parsed
-        : [
-            {
-              file: options.entryFile,
-              line: null,
-              column: 1,
-              severity: "error",
-              message: combinedLog.split(/\r?\n/).find((l) => l.trim()) || "LaTeX compilation failed.",
-              raw: combinedLog,
-            },
-          ],
+      diagnostics: parsed,
     };
   } finally {
     await fs.rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 }).catch(() => {});

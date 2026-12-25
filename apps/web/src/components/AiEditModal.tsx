@@ -339,7 +339,7 @@ export function AiEditModal({
               {providerMeta.label}: {activeModel}
             </button>
             <button type="button" className="btn btn-secondary" onClick={onClose}>
-              Discard
+              {hunks.length > 0 ? "Discard" : "Close"}
             </button>
           </div>
         </div>

@@ -34,21 +34,28 @@ html, body, #root {
 }
 
 .topbar {
-  height: 50px;
-  padding: 0 16px;
+  min-height: 48px;
+  padding: 6px 14px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
-  gap: 12px;
+  gap: 8px 12px;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 8px;
+  min-width: 160px;
+  flex: 0 1 auto;
+}
+
+.brand-group strong {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -66,25 +73,29 @@ html, body, #root {
 
 .workspace-path {
   color: var(--muted);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-family: ui-monospace, Menlo, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 240px;
 }
 
 .toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 auto;
 }
 
 .pill {
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
-  padding: 4px 10px;
+  padding: 3px 8px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .pill-ok { background: var(--ok-bg); color: var(--ok-fg); }
@@ -103,11 +114,12 @@ html, body, #root {
 }
 
 .btn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 7px;
-  font-size: 0.8rem;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font-size: 0.76rem;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -1169,6 +1181,7 @@ html, body, #root {
 
 .visual-toolbar-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -1212,6 +1225,8 @@ html, body, #root {
   font-size: 0.94rem;
   line-height: 1.65;
   color: var(--text);
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .pm-host .pm-section {
