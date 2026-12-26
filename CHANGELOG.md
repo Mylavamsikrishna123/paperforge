@@ -12,7 +12,7 @@ All notable changes to PaperForge are documented in this file.
 
 ### Fixed
 - Single-flight `1.5s` debounced auto-compile queue (`CompileQueue`) preserving the last successful PDF, scroll position, and zoom across recompiles, alongside a 60s server compile timeout diagnostic and fallback error reporting.
-- Responsive wrapping for the editor topbar and Visual Mode toolbar at `1440x900` viewports, plus runtime production dependencies in `Dockerfile`.
+- Responsive wrapping for the editor topbar and Visual Mode toolbar at `1440x900` viewports, plus `node:22-trixie-slim` + `libgraphite2-3` runtime dependencies in `Dockerfile` for `Tectonic 0.17.0`.
 
 ## [0.1.0-rc1] - 2026-12-06
 

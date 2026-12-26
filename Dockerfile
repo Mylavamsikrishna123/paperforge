@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim AS builder
+FROM node:22-trixie-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json ./apps/server/
@@ -7,20 +7,22 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:22-bookworm-slim AS prod-deps
+FROM node:22-trixie-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY apps/server/package.json ./apps/server/
 COPY apps/web/package.json ./apps/web/
 RUN npm ci --omit=dev --workspace=apps/server --include-workspace-root
 
-FROM node:22-bookworm-slim AS runtime
+FROM node:22-trixie-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl fontconfig git pandoc \
+    && apt-get install -y --no-install-recommends ca-certificates curl fontconfig git libgraphite2-3 pandoc \
     && rm -rf /var/lib/apt/lists/* \
     && curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh \
     && mv tectonic /usr/local/bin/tectonic \
-    && chmod +x /usr/local/bin/tectonic
+    && chmod +x /usr/local/bin/tectonic \
+    && tectonic --version \
+    && pandoc --version | head -n 1
 
 WORKDIR /app
 COPY --from=builder /app/package.json ./

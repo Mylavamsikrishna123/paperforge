@@ -4,7 +4,7 @@
 
 - [x] `npm run build` and `npm test` green (`62/62` tests)
 - [x] Live browser UI verification (`1440x900` desktop layout, Tectonic PDF, Visual KaTeX, Citation Picker, AI Settings/Audit, Comments, Git, Live Sync)
-- [ ] Run `docker compose up --build` cleanly on a host with Docker installed and verify `http://127.0.0.1:4311`
+- [x] Run `docker compose up --build` cleanly on a host with Docker installed and verify `http://127.0.0.1:4311`
 - [ ] Seed GitHub Issues with the 10 `good first issue` starters in [good-first-issues.md](./good-first-issues.md)
 - [ ] Push `main` and release tag `v0.2.0` to GitHub and publish GitHub Release notes from [CHANGELOG.md](../CHANGELOG.md)
 
