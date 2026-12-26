@@ -401,6 +401,42 @@ test("ZIP codec rejects path traversal and corrupted archives", () => {
   assert.throws(() => decodeZip(valid), ZipFormatError);
 });
 
+test("ZIP codec compares normalized paths case-insensitively, not just basenames", () => {
+  const file = (name: string) => ({ name, data: Buffer.from("text") });
+  const duplicate = encodeZip([file("Sections/Intro.tex"), file("sections/./intro.tex")]);
+  assert.throws(() => decodeZip(duplicate), ZipFormatError);
+
+  const distinct = encodeZip([file("one/main.tex"), file("two/Main.tex")]);
+  assert.deepEqual(decodeZip(distinct).map((entry) => entry.name), ["one/main.tex", "two/Main.tex"]);
+});
+
+test("ZIP import rejects case collisions before clearing or writing any files", async () => {
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-zip-case-"));
+  try {
+    await fs.writeFile(path.join(ws, "existing.tex"), "keep me");
+    const archive = encodeZip([
+      { name: "notes.txt", data: Buffer.from("must not be extracted") },
+      { name: "Main.tex", data: Buffer.from("first") },
+      { name: "main.tex", data: Buffer.from("second") },
+    ]);
+    await withServer({ projectRoot: ws }, async (base) => {
+      for (const query of ["", "?mode=merge"]) {
+        const res = await fetch(`${base}/api/project/import-zip${query}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/zip" },
+          body: new Uint8Array(archive),
+        });
+        assert.equal(res.status, 400);
+        assert.match((await res.json()).error, /duplicate ZIP entry/i);
+        assert.deepEqual(await fs.readdir(ws), ["existing.tex"]);
+        assert.equal(await fs.readFile(path.join(ws, "existing.tex"), "utf8"), "keep me");
+      }
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
 test("ZIP round-trip works: import Prism/Overleaf zip, compile, export zip, and re-import", async () => {
   const tectonic = await probeBinary("tectonic");
   const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-zip-"));
