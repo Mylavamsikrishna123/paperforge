@@ -2,11 +2,11 @@
 
 ## Pre-Launch Verification Checklist (Dec 25–27)
 
-- [x] `npm run build` and `npm test` green (`62/62` tests)
-- [x] Live browser UI verification (`1440x900` desktop layout, Tectonic PDF, Visual KaTeX, Citation Picker, AI Settings/Audit, Comments, Git, Live Sync)
+- [x] `npm run build` and `npm test` green (`63/63` tests)
+- [x] Live browser UI & responsive verification (`1440x900` desktop + `100x shots` 6-viewport matrix `0` broken)
 - [x] Run `docker compose up --build` cleanly on a host with Docker installed and verify `http://127.0.0.1:4311`
 - [x] Seed GitHub Issues with the 10 `good first issue` starters in [good-first-issues.md](./good-first-issues.md)
-- [x] Push `main` and release tag `v0.2.0` to GitHub and publish GitHub Release notes from [CHANGELOG.md](../CHANGELOG.md)
+- [x] Push `main` and release tags (`v0.2.0`, `v0.2.1`) to GitHub and publish GitHub Release notes from [CHANGELOG.md](../CHANGELOG.md)
 
 ---
 
@@ -25,7 +25,10 @@
 > - **Optional WYSIWYG Visual Mode:** Powered by ProseMirror + live KaTeX previews, drag-and-drop figures, and a `.bib` citation picker—using a dirty-tracked syntax wrapper so untouched blocks stay byte-for-byte unchanged when switching `LaTeX -> Visual -> LaTeX`.
 > - **BYOK Diff AI & Collaboration:** Bring your own Claude/OpenAI/Gemini key (stays in browser `localStorage`) or local Ollama with explicit per-hunk diffs and `.bib` citation checks, plus Git-synced line comments and an optional self-hostable Yjs WebSocket sync server.
 >
-> Quick start: `docker compose up --build` or `npm install && npm run build && npm start`. Feedback, bug reports, and tricky `.tex` files for the conversion suite are very welcome!
+> Quick start: `docker compose up --build` or `npm install && npm run build && npm start`.
+> GitHub: https://github.com/Mylavamsikrishna123/paperforge
+>
+> Feedback, bug reports, and tricky `.tex` files for the conversion suite are very welcome!
 
 ### r/LaTeX / Academic Communities
 
@@ -40,6 +43,8 @@
 > - Clean Word (`.docx`) export via Pandoc (`align` -> native Word math, `booktabs`/`tabularx` cleanup)
 > - Visual mode toggle (ProseMirror + KaTeX + figure drop + `.bib` picker) that keeps untouched LaTeX untouched
 > - Optional BYOK AI assistant (Claude/OpenAI/Gemini/Ollama) with per-hunk diffs + citation guard against `.bib`
+>
+> GitHub: https://github.com/Mylavamsikrishna123/paperforge
 >
 > Would love to hear what breaks on real manuscripts so I can prioritize fixes in Week 6.
 

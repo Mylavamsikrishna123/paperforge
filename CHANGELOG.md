@@ -2,6 +2,14 @@
 
 All notable changes to PaperForge are documented in this file.
 
+## [0.2.1] - 2026-12-26
+
+### Fixed
+- **Server Security & Confinement (`security.ts`, `server.ts`, `index.ts`, `yjsSync.ts`):** Blocked `Sec-Fetch-Site: cross-site` requests, required `Content-Type: application/json` for JSON bodies, confined `POST /api/project/open` via `allowedOpenRoots` (enabled when `ALLOW_NON_LOOPBACK=1` or `CONFINE_WORKSPACE=1`) while blocking filesystem roots, added `429` rate limiting on `/api/compile` and `/api/export-docx`, and switched Yjs `SYNC_TOKEN` validation to constant-time `crypto.timingSafeEqual`.
+- **Responsive Layout, Contrast & Bundle Splitting (`styles.css`, `App.tsx`, `vite.config.ts`):** Fixed CodeMirror overflow containment below `900px`, added a collapsible mobile `Files` toggle and `44px` swipeable mobile toolbar (`0` broken / `0` weak across phone/tablet in `100x shots`), improved small-text accent contrast (`--accent-text`), and lazy-loaded `PdfViewer`/`VisualEditor` with vendor chunk splitting (`97.14 kB` main bundle).
+- **Frontend Safety & State Sync (`VisualEditor.tsx`, `PdfViewer.tsx`, `LatexEditor.tsx`, `App.tsx`):** HTML-escaped the KaTeX `catch` fallback, split PDF document loading from canvas rendering, cleared/reloaded `projectAssets`, `comments`, and Yjs `collabConn` across workspace switches, and stopped dispatching lint transactions on every keystroke.
+- **Documentation (`README.md`):** Tightened documentation readability (`slop 2.5/1k`).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added
