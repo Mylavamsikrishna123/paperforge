@@ -48,6 +48,21 @@
 >
 > Would love to hear what breaks on real manuscripts so I can prioritize fixes in Week 6.
 
+### Blog / Social (Dev.to, Hashnode, LinkedIn, `#AcademicSky`)
+
+**Title:** `PaperForge: A local-first LaTeX studio with Tectonic, SyncTeX, Word export, and Visual mode`
+
+**Body:**
+> I built **PaperForge** (MIT), an open-source, local-first alternative to cloud LaTeX editors where your `.tex`, `.bib`, and figure files stay in a plain folder under Git.
+>
+> - Instant Prism/Overleaf `.zip` import and `1.5s` auto-compile via Tectonic
+> - Bidirectional PDF SyncTeX and red gutter diagnostics
+> - Word (`.docx`) export via Pandoc (`align` -> native Word math, `booktabs`/`tabularx` cleanup)
+> - Optional ProseMirror Visual mode with KaTeX math, drag-and-drop figures, and `.bib` citation picker
+> - Optional BYOK AI diff edits (Claude, OpenAI, Gemini, Ollama) plus Git comments and Yjs live sync
+>
+> Try it via Docker (`docker compose up --build`) or Node 22+: https://github.com/Mylavamsikrishna123/paperforge
+
 ---
 
 ## Week 7 User Interview Script (5–10 Users)
