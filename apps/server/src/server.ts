@@ -24,7 +24,7 @@ import {
   restoreCommitVersion,
   type ConflictChoice,
 } from "./git.ts";
-import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "./security.ts";
+import { PathSecurityError, isLoopbackRequest, isPathInsideRoot, safeResolveInside } from "./security.ts";
 import { forwardSyncLookup, reverseSyncLookup, type SyncTexIndex } from "./synctex.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
 import { ZipFormatError, decodeZip, encodeZip } from "./zip.ts";
@@ -193,6 +193,10 @@ async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise
 async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   const text = (await readRawBody(req, MAX_JSON_BYTES)).toString("utf8").trim();
   if (!text) return {};
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.includes("application/json")) {
+    throw new BadRequestError("JSON requests require Content-Type: application/json.");
+  }
   const parsed = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new BadRequestError("JSON payload must be an object");
@@ -206,6 +210,22 @@ class BadRequestError extends Error {
 
 class BodyLimitError extends Error {
   readonly status = 413;
+}
+
+class RateLimitError extends Error {
+  readonly status = 429;
+}
+
+function checkSlidingRateLimit(timestamps: number[], maxPerMin: number): void {
+  const now = Date.now();
+  const cutoff = now - 60_000;
+  while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+    timestamps.shift();
+  }
+  if (timestamps.length >= maxPerMin) {
+    throw new RateLimitError("Too many compile or export requests. Wait briefly and try again.");
+  }
+  timestamps.push(now);
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -228,6 +248,8 @@ export interface PaperForgeServerOptions {
   pandocBin?: string;
   pandocPrefixArgs?: string[];
   compileTimeoutMs?: number;
+  allowedOpenRoots?: string[];
+  heavyRateLimitPerMin?: number;
 }
 
 export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
@@ -241,6 +263,9 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
   const tectonicPrefixArgs = options.tectonicPrefixArgs || [];
   const pandocBin = options.pandocBin;
   const pandocPrefixArgs = options.pandocPrefixArgs || [];
+  const allowedOpenRoots = options.allowedOpenRoots?.map((r) => path.resolve(r));
+  const heavyRateLimitPerMin = options.heavyRateLimitPerMin ?? 120;
+  const heavyRequestTimestamps: number[] = [];
 
   return http.createServer(async (req, res) => {
     const method = (req.method || "GET").toUpperCase();
@@ -249,7 +274,8 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
     try {
       if (pathname.startsWith("/api/")) {
-        if (!isLoopbackRequest(req.headers.host, req.headers.origin)) {
+        const secFetchSite = typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"] : undefined;
+        if (!isLoopbackRequest(req.headers.host, req.headers.origin, secFetchSite)) {
           sendJson(res, 403, { error: "Only loopback Host/Origin requests are permitted." });
           return;
         }
@@ -407,16 +433,33 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             return;
           }
           const resolved = path.resolve(rawDir);
+          if (path.dirname(resolved) === resolved) {
+            throw new PathSecurityError("Opening the filesystem root is not permitted.");
+          }
           const st = await fs.stat(resolved);
           if (!st.isDirectory()) {
             sendJson(res, 400, { error: `Not a directory: ${resolved}` });
             return;
           }
+          if (allowedOpenRoots && allowedOpenRoots.length > 0) {
+            let permitted = false;
+            for (const root of allowedOpenRoots) {
+              if (await isPathInsideRoot(root, resolved)) {
+                permitted = true;
+                break;
+              }
+            }
+            if (!permitted) {
+              throw new PathSecurityError("Requested directory is outside the allowed workspace root.");
+            }
+          }
           state.projectRoot = resolved;
           state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
-          sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files, entryFile });
+          const exportable = await listExportableFiles(state.projectRoot);
+          const assets = exportable.filter((rel) => FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase()));
+          sendJson(res, 200, { ok: true, projectRoot: state.projectRoot, files, entryFile, assets });
           return;
         }
 
@@ -465,11 +508,14 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
-          sendJson(res, 200, { ok: true, imported: targets.length, files, entryFile });
+          const exportable = await listExportableFiles(state.projectRoot);
+          const assets = exportable.filter((rel) => FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase()));
+          sendJson(res, 200, { ok: true, imported: targets.length, files, entryFile, assets });
           return;
         }
 
         if (method === "POST" && pathname === "/api/compile") {
+          checkSlidingRateLimit(heavyRequestTimestamps, heavyRateLimitPerMin);
           const body = await readJsonBody(req);
           const files = await listProjectFiles(state.projectRoot);
           const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
@@ -590,11 +636,14 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           state.lastSynctex = null;
           const files = await listProjectFiles(state.projectRoot);
           const entryFile = await detectMainTex(state.projectRoot, files);
-          sendJson(res, 200, { ok: true, ...outcome, files, entryFile });
+          const exportable = await listExportableFiles(state.projectRoot);
+          const assets = exportable.filter((rel) => FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase()));
+          sendJson(res, 200, { ok: true, ...outcome, files, entryFile, assets });
           return;
         }
 
         if (method === "POST" && pathname === "/api/export-docx") {
+          checkSlidingRateLimit(heavyRequestTimestamps, heavyRateLimitPerMin);
           const body = await readJsonBody(req);
           const files = await listProjectFiles(state.projectRoot);
           const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
@@ -857,6 +906,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         err instanceof PathSecurityError ||
         err instanceof BadRequestError ||
         err instanceof BodyLimitError ||
+        err instanceof RateLimitError ||
         err instanceof ZipFormatError ||
         err instanceof GitInputError ||
         err instanceof CommentInputError

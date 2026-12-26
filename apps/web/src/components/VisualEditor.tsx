@@ -42,6 +42,15 @@ const MATH_SNIPPETS = [
 const SUPPORTED_DROP_EXT_RE = /\.(png|jpe?g|pdf|svg|eps)$/i;
 const RASTER_PREVIEW_EXT_RE = /\.(png|jpe?g|svg)$/i;
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function renderKatexHtml(latex: string, displayMode: boolean): string {
   try {
     return katex.renderToString(latex || "\\text{ }", {
@@ -50,7 +59,7 @@ function renderKatexHtml(latex: string, displayMode: boolean): string {
       strict: false,
     });
   } catch {
-    return latex;
+    return `<code class="pm-atom-code">${escapeHtml(latex)}</code>`;
   }
 }
 

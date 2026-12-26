@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -41,6 +42,13 @@ function sendFrame(ws: WebSocket, payload: Uint8Array): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(payload);
   }
+}
+
+function safeTokenEquals(expected: string, actual: string): boolean {
+  if (!actual) return false;
+  const a = crypto.createHash("sha256").update(expected, "utf8").digest();
+  const b = crypto.createHash("sha256").update(actual, "utf8").digest();
+  return crypto.timingSafeEqual(a, b);
 }
 
 export function sanitizeRoomName(raw: string): string {
@@ -245,7 +253,7 @@ export function attachYjsSyncServer(
       const queryToken = url.searchParams.get("token") || "";
       const authHeader = req.headers.authorization || "";
       const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      if (queryToken !== options.authToken && bearerToken !== options.authToken) {
+      if (!safeTokenEquals(options.authToken, queryToken) && !safeTokenEquals(options.authToken, bearerToken)) {
         socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
         socket.destroy();
         return;

@@ -204,7 +204,7 @@ function diagnosticMatchesFile(openPath: string, diagFile: string): boolean {
         };
       });
     view.dispatch(setDiagnostics(view.state, cmDiagnostics));
-  }, [diagnostics, filePath, value]);
+  }, [diagnostics, filePath]);
 
   // Scroll and move cursor when user clicks an item in the Error Panel
   useEffect(() => {

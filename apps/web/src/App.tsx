@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   applyTemplate,
   compileProject,
@@ -34,14 +34,20 @@ import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
 import { LiveCollabModal } from "./components/LiveCollabModal";
-import { PdfViewer, type PdfHighlightTarget } from "./components/PdfViewer";
-import { VisualEditor } from "./components/VisualEditor";
+import type { PdfHighlightTarget } from "./components/PdfViewer";
 import {
   YjsRoomConnection,
   pickCollabColor,
   type CollabConnectionStatus,
   type CollabPeer,
 } from "./yjsClient";
+
+const PdfViewer = lazy(() =>
+  import("./components/PdfViewer").then((m) => ({ default: m.PdfViewer }))
+);
+const VisualEditor = lazy(() =>
+  import("./components/VisualEditor").then((m) => ({ default: m.VisualEditor }))
+);
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
 
@@ -104,6 +110,7 @@ export function App() {
   const [editorSelection, setEditorSelection] = useState<EditorSelectionInfo | null>(null);
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [editorMode, setEditorMode] = useState<"latex" | "visual">("latex");
+  const [showFilesMobile, setShowFilesMobile] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
@@ -338,7 +345,7 @@ export function App() {
         }
         setStatusMsg(
           h.tectonic.available
-            ? "Ready — press Ctrl+S to save & compile"
+            ? "Ready. Press Ctrl+S to save and compile."
             : "Ready (tectonic not on PATH; editing & saving work locally)"
         );
       } catch (err) {
@@ -367,13 +374,16 @@ export function App() {
   const handleOpenFolder = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      stopLiveCollab();
       const res = await openProjectFolder(folderInput);
       resetCompileState();
       setProjectRoot(res.projectRoot);
       setFiles(res.files);
+      setProjectAssets(res.assets ?? []);
       setEntryFile(res.entryFile);
       setFolderModalOpen(false);
       void fetchGitStatus().then(setGitStatus).catch(() => {});
+      void fetchCommentsApi().then(setComments).catch(() => setComments([]));
       const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first, true);
@@ -390,12 +400,15 @@ export function App() {
 
   const handleApplyTemplate = async (templateId: string) => {
     try {
+      stopLiveCollab();
       const res = await applyTemplate(templateId, overwriteTemplate);
       resetCompileState();
       setFiles(res.files);
+      setProjectAssets(res.assets ?? []);
       setEntryFile(res.entryFile);
       setTemplateModalOpen(false);
       void fetchGitStatus().then(setGitStatus).catch(() => {});
+      void fetchCommentsApi().then(setComments).catch(() => setComments([]));
       const first = res.entryFile || res.files.find((f) => f === "main.tex") || res.files[0];
       if (first) {
         await loadFileIntoEditor(first, true);
@@ -498,11 +511,15 @@ export function App() {
     e.target.value = "";
     if (!file) return;
     try {
+      stopLiveCollab();
       setStatusMsg(`Importing ${file.name}...`);
       const res = await importProjectZip(file);
       resetCompileState();
       setFiles(res.files);
+      setProjectAssets(res.assets ?? []);
       setEntryFile(res.entryFile);
+      void fetchGitStatus().then(setGitStatus).catch(() => {});
+      void fetchCommentsApi().then(setComments).catch(() => setComments([]));
       const next = res.entryFile || res.files[0];
       if (next) {
         await loadFileIntoEditor(next, true);
@@ -815,6 +832,14 @@ export function App() {
         <section className="pane pane-left" aria-label="LaTeX editor">
           <div className="pane-header">
             <div className="active-file-meta">
+              <button
+                type="button"
+                className="file-tree-add-btn mobile-files-toggle"
+                onClick={() => setShowFilesMobile((v) => !v)}
+                aria-expanded={showFilesMobile}
+              >
+                {showFilesMobile ? "Hide Files" : "Files"}
+              </button>
               <strong className="active-file-path">{activeFile || "No file selected"}</strong>
               {entryFile && activeFile && entryFile !== activeFile && !/\\documentclass\b/.test(content) && (
                 <span className="compile-target-hint" title="Compiling this split file builds the detected main document">
@@ -868,12 +893,15 @@ export function App() {
             </span>
           </div>
 
-          <div className="editor-split">
+          <div className={`editor-split ${showFilesMobile ? "mobile-files-open" : ""}`}>
             <FileTree
               files={files}
               activeFile={activeFile}
               entryFile={entryFile}
-              onSelect={(relPath) => loadFileIntoEditor(relPath)}
+              onSelect={(relPath) => {
+                setShowFilesMobile(false);
+                void loadFileIntoEditor(relPath);
+              }}
               onCreate={handleCreateFile}
               onRename={handleRenameFile}
               onDelete={handleDeleteFile}
@@ -881,17 +909,19 @@ export function App() {
             <div className="editor-container">
               {activeFile ? (
                 editorMode === "visual" && activeFile.toLowerCase().endsWith(".tex") ? (
-                  <VisualEditor
-                    filePath={activeFile}
-                    value={content}
-                    projectFiles={files}
-                    projectAssets={projectAssets}
-                    onAssetsUpdated={setProjectAssets}
-                    onStatusMessage={setStatusMsg}
-                    onChange={setContent}
-                    onSave={handleSaveAndCompile}
-                    onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
-                  />
+                  <Suspense fallback={<div className="empty-state">Loading Visual Mode...</div>}>
+                    <VisualEditor
+                      filePath={activeFile}
+                      value={content}
+                      projectFiles={files}
+                      projectAssets={projectAssets}
+                      onAssetsUpdated={setProjectAssets}
+                      onStatusMessage={setStatusMsg}
+                      onChange={setContent}
+                      onSave={handleSaveAndCompile}
+                      onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
+                    />
+                  </Suspense>
                 ) : (
                   <LatexEditor
                     filePath={activeFile}
@@ -1001,12 +1031,14 @@ export function App() {
               </div>
             )}
             {pdfUrl ? (
-              <PdfViewer
-                pdfUrl={pdfUrl}
-                synctexAvailable={synctexAvailable}
-                highlight={pdfHighlight}
-                onPageClick={handlePdfClick}
-              />
+              <Suspense fallback={<div className="preview-placeholder">Loading PDF viewer...</div>}>
+                <PdfViewer
+                  pdfUrl={pdfUrl}
+                  synctexAvailable={synctexAvailable}
+                  highlight={pdfHighlight}
+                  onPageClick={handlePdfClick}
+                />
+              </Suspense>
             ) : (
               <div className="preview-placeholder">
                 {missingBinary ? (

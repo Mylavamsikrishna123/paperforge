@@ -11,8 +11,15 @@ const templatesDir = process.env.TEMPLATES_DIR
   ? path.resolve(process.env.TEMPLATES_DIR)
   : path.resolve(import.meta.dirname, "../../../templates");
 
+const confineWorkspace = process.env.ALLOW_NON_LOOPBACK === "1" || process.env.CONFINE_WORKSPACE === "1";
+
 await ensureStarterProject(projectRoot);
-const server = createPaperForgeServer({ projectRoot, staticDir, templatesDir });
+const server = createPaperForgeServer({
+  projectRoot,
+  staticDir,
+  templatesDir,
+  allowedOpenRoots: confineWorkspace ? [projectRoot] : undefined,
+});
 attachYjsSyncServer(server, {
   pathPrefix: "/yjs",
   authToken: process.env.SYNC_TOKEN?.trim() || undefined,

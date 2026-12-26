@@ -973,3 +973,63 @@ test("Server enforces compile timeout on infinite TeX loop and returns timeout d
     await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test("Server blocks cross-site Sec-Fetch-Site, non-JSON bodies, unconfined /api/project/open, and bursts", async () => {
+  assert.equal(isLoopbackRequest("127.0.0.1:4311", "http://127.0.0.1:5173", "cross-site"), false);
+  assert.equal(isLoopbackRequest("127.0.0.1:4311", "http://127.0.0.1:5173", "same-site"), true);
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-open-confin-"));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), "pf-open-outside-"));
+  try {
+    await ensureStarterProject(ws);
+    await withServer(
+      { projectRoot: ws, allowedOpenRoots: [ws], heavyRateLimitPerMin: 2 },
+      async (base) => {
+        const crossSite = await fetch(`${base}/api/health`, {
+          headers: { "Sec-Fetch-Site": "cross-site" },
+        });
+        assert.equal(crossSite.status, 403);
+
+        const textPlain = await fetch(`${base}/api/project/open`, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({ path: outside }),
+        });
+        assert.equal(textPlain.status, 400);
+
+        const rootReject = await fetch(`${base}/api/project/open`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: path.parse(ws).root }),
+        });
+        assert.equal(rootReject.status, 403);
+
+        const outsideReject = await fetch(`${base}/api/project/open`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: outside }),
+        });
+        assert.equal(outsideReject.status, 403);
+
+        // Two compile/export requests succeed (or 503 if binary absent), third is rate-limited 429
+        for (let i = 0; i < 2; i++) {
+          const r = await fetch(`${base}/api/compile`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ entry: "main.tex" }),
+          });
+          assert.notEqual(r.status, 429);
+        }
+        const limited = await fetch(`${base}/api/compile`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entry: "main.tex" }),
+        });
+        assert.equal(limited.status, 429);
+      }
+    );
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

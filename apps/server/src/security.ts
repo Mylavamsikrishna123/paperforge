@@ -67,7 +67,12 @@ export function extractHostname(hostOrOrigin: string | undefined, isOrigin: bool
   }
 }
 
-export function isLoopbackRequest(hostHeader: string | undefined, originHeader: string | undefined): boolean {
+export function isLoopbackRequest(
+  hostHeader: string | undefined,
+  originHeader: string | undefined,
+  secFetchSite?: string
+): boolean {
+  if (secFetchSite && secFetchSite.toLowerCase() === "cross-site") return false;
   if (!hostHeader) return false;
   const h = extractHostname(hostHeader, false);
   if (!LOOPBACK_HOSTS.has(h)) return false;
@@ -76,4 +81,20 @@ export function isLoopbackRequest(hostHeader: string | undefined, originHeader: 
     if (!LOOPBACK_HOSTS.has(o)) return false;
   }
   return true;
+}
+
+/**
+ * Returns true when `targetDir` resolves inside (or equal to) `rootDir` after following symlinks.
+ */
+export async function isPathInsideRoot(rootDir: string, targetDir: string): Promise<boolean> {
+  try {
+    const [realRoot, realTarget] = await Promise.all([
+      fs.realpath(path.resolve(rootDir)),
+      fs.realpath(path.resolve(targetDir)),
+    ]);
+    const rel = path.relative(realRoot, realTarget);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
 }

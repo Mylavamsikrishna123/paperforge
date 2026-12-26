@@ -106,7 +106,7 @@ export async function deleteProjectFile(
 
 export async function openProjectFolder(
   dirPath: string
-): Promise<{ projectRoot: string; files: string[]; entryFile: string | null }> {
+): Promise<{ projectRoot: string; files: string[]; entryFile: string | null; assets?: string[] }> {
   const res = await fetch("/api/project/open", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -189,7 +189,7 @@ export async function fetchTemplates(): Promise<TemplateInfo[]> {
 export async function applyTemplate(
   templateId: string,
   overwrite: boolean
-): Promise<{ written: string[]; skipped: string[]; files: string[]; entryFile: string | null }> {
+): Promise<{ written: string[]; skipped: string[]; files: string[]; entryFile: string | null; assets?: string[] }> {
   const res = await fetch("/api/templates/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -231,7 +231,7 @@ export async function exportDocx(entry: string): Promise<DocxOutcome> {
 
 export async function importProjectZip(
   file: Blob
-): Promise<{ imported: number; files: string[]; entryFile: string | null }> {
+): Promise<{ imported: number; files: string[]; entryFile: string | null; assets?: string[] }> {
   const res = await fetch("/api/project/import-zip", {
     method: "POST",
     headers: { "Content-Type": "application/zip" },

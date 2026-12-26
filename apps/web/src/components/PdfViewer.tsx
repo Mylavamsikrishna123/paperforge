@@ -33,6 +33,7 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const wrapperRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const [zoom, setZoom] = useState(1.1);
+  const [loadedDoc, setLoadedDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageSizes, setPageSizes] = useState<PageSize[]>([]);
   const [renderErr, setRenderErr] = useState<string | null>(null);
   const [activeFlash, setActiveFlash] = useState<PdfHighlightTarget | null>(null);
@@ -40,47 +41,73 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
   onPageClickRef.current = onPageClick;
   const prevZoomRef = useRef(zoom);
 
+  // 1. Load PDF document and compute logical page sizes
   useEffect(() => {
     let cancelled = false;
-    const renderTasks: Array<{ cancel: () => void }> = [];
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    const prevScrollTop = scrollRef.current?.scrollTop ?? 0;
-    const prevScrollLeft = scrollRef.current?.scrollLeft ?? 0;
-    const prevZoom = prevZoomRef.current;
-    prevZoomRef.current = zoom;
+    setLoadedDoc(null);
 
     (async () => {
       try {
         setRenderErr(null);
         loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
         const doc = await loadingTask.promise;
-        if (cancelled) return;
+        if (cancelled) {
+          return;
+        }
 
         const sizes: PageSize[] = [];
         for (let p = 1; p <= doc.numPages; p++) {
           const page = await doc.getPage(p);
-          if (cancelled) return;
+          if (cancelled) {
+            return;
+          }
           const vp1 = page.getViewport({ scale: 1 });
           sizes.push({ widthPt: vp1.width, heightPt: vp1.height });
         }
         setPageSizes(sizes);
-
-        // Wait one animation frame for <canvas> wrappers to mount at new page sizes
-        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        setLoadedDoc(doc);
+      } catch (err) {
         if (cancelled) return;
-
-        if (scrollRef.current && (prevScrollTop > 0 || prevScrollLeft > 0)) {
-          const scaleFactor = prevZoom > 0 && prevZoom !== zoom ? zoom / prevZoom : 1;
-          scrollRef.current.scrollTop = Math.round(prevScrollTop * scaleFactor);
-          scrollRef.current.scrollLeft = Math.round(prevScrollLeft * scaleFactor);
+        const msg = err instanceof Error ? err.message : "Failed to render PDF preview";
+        if (!/cancelled/i.test(msg)) {
+          setRenderErr(msg);
         }
+      }
+    })();
 
+    return () => {
+      cancelled = true;
+      if (loadingTask) {
+        void loadingTask.destroy();
+      }
+    };
+  }, [pdfUrl]);
+
+  // 2. Render canvases after React commits page wrappers for the loaded document & zoom
+  useEffect(() => {
+    if (!loadedDoc || pageSizes.length === 0) return;
+    let cancelled = false;
+    const renderTasks: Array<{ cancel: () => void }> = [];
+    const prevScrollTop = scrollRef.current?.scrollTop ?? 0;
+    const prevScrollLeft = scrollRef.current?.scrollLeft ?? 0;
+    const prevZoom = prevZoomRef.current;
+    prevZoomRef.current = zoom;
+
+    if (scrollRef.current && (prevScrollTop > 0 || prevScrollLeft > 0)) {
+      const scaleFactor = prevZoom > 0 && prevZoom !== zoom ? zoom / prevZoom : 1;
+      scrollRef.current.scrollTop = Math.round(prevScrollTop * scaleFactor);
+      scrollRef.current.scrollLeft = Math.round(prevScrollLeft * scaleFactor);
+    }
+
+    (async () => {
+      try {
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        for (let p = 1; p <= doc.numPages; p++) {
+        for (let p = 1; p <= loadedDoc.numPages; p++) {
           if (cancelled) return;
           const canvas = canvasRefs.current.get(p);
           if (!canvas) continue;
-          const page = await doc.getPage(p);
+          const page = await loadedDoc.getPage(p);
           if (cancelled) return;
 
           const cssViewport = page.getViewport({ scale: zoom });
@@ -114,11 +141,8 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
           // Ignore already completed render tasks
         }
       }
-      if (loadingTask) {
-        void loadingTask.destroy();
-      }
     };
-  }, [pdfUrl, zoom]);
+  }, [loadedDoc, pageSizes, zoom]);
 
   // Scroll smoothly to forward-SyncTeX target and show transient highlight box
   useEffect(() => {
