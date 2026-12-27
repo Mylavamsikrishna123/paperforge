@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   applyTemplate,
   compileProject,
@@ -60,6 +60,68 @@ function loadAutoCompilePref(): boolean {
     // Ignore localStorage failures in restricted environments
   }
   return true;
+}
+
+function ShortcutHelp() {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const panelId = useId();
+  const headingId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !rootRef.current?.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+
+    document.addEventListener("pointerdown", dismissOutside);
+    document.addEventListener("focusin", dismissOutside);
+    document.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOutside);
+      document.removeEventListener("focusin", dismissOutside);
+      document.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [open]);
+
+  return (
+    <div className="shortcut-help" ref={rootRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="btn btn-secondary"
+        aria-label="Keyboard shortcuts"
+        title="Keyboard shortcuts"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        ?
+      </button>
+      <section id={panelId} className="shortcut-help-panel" aria-labelledby={headingId} hidden={!open}>
+        <h2 id={headingId}>Keyboard shortcuts</h2>
+        <dl>
+          <dt><kbd>Ctrl+S</kbd></dt>
+          <dd>Save &amp; compile</dd>
+          <dt><kbd>Ctrl+Enter</kbd></dt>
+          <dd>Compile to PDF</dd>
+          <dt><kbd>Ctrl+Shift+J</kbd></dt>
+          <dd>SyncTeX: source to PDF (LaTeX editor)</dd>
+        </dl>
+        <p>On macOS, use Cmd instead of Ctrl.</p>
+      </section>
+    </div>
+  );
 }
 
 export function App() {
@@ -654,6 +716,7 @@ export function App() {
         <div className="brand-group">
           <span className="brand-mark">P</span>
           <strong>PaperForge</strong>
+          <ShortcutHelp />
           <span className="workspace-path" title={projectRoot}>
             {projectRoot || "No folder open"}
           </span>
