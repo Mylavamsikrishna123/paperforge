@@ -396,31 +396,35 @@ export interface DocxExportResult {
   log: string;
 }
 
-async function resolveBibliographyPath(projectRoot: string, entryTex: string): Promise<string | null> {
-  const bibMatch = /\\bibliography\{([^}]+)\}/.exec(entryTex);
-  if (bibMatch) {
-    const rawName = bibMatch[1].split(",")[0]?.trim();
-    if (rawName) {
-      const candidateName = rawName.endsWith(".bib") ? rawName : `${rawName}.bib`;
+async function resolveBibliographyPaths(projectRoot: string, entryTex: string): Promise<string[]> {
+  const tex = entryTex.split(/\r?\n/).map(stripTexLineComment).join("\n");
+  const paths = new Set<string>();
+  for (const match of tex.matchAll(/\\bibliography\s*\{([^}]+)\}/g)) {
+    for (const item of match[1].split(",")) {
+      const rawName = item.trim();
+      if (!rawName) continue;
+      const candidateName = /\.bib$/i.test(rawName) ? rawName : `${rawName}.bib`;
       try {
         const absBib = await safeResolveInside(projectRoot, candidateName);
-        await fs.access(absBib);
-        return absBib;
+        if ((await fs.stat(absBib)).isFile()) paths.add(absBib);
       } catch {
-        // Fall through to workspace scan
+        // A missing source must not hide later entries in the list.
       }
     }
   }
+  if (paths.size) return [...paths];
+
+  // Preserve the single-file fallback when no declared source resolves.
   try {
     const entries = await fs.readdir(projectRoot, { withFileTypes: true });
     const firstBib = entries.find((e) => e.isFile() && e.name.toLowerCase().endsWith(".bib"));
     if (firstBib) {
-      return await safeResolveInside(projectRoot, firstBib.name);
+      return [await safeResolveInside(projectRoot, firstBib.name)];
     }
   } catch {
     // Ignore missing bibliography
   }
-  return null;
+  return [];
 }
 
 export async function exportDocxProject(options: {
@@ -479,9 +483,10 @@ export async function exportDocxProject(options: {
       // Fall back to Pandoc default reference template if missing
     }
 
-    const absBib = await resolveBibliographyPath(stageDir, preparedText);
-    if (absBib) {
-      args.push("--citeproc", `--bibliography=${absBib}`);
+    const bibliographies = await resolveBibliographyPaths(stageDir, preparedText);
+    if (bibliographies.length) {
+      args.push("--citeproc");
+      for (const file of bibliographies) args.push(`--bibliography=${file}`);
     }
 
     const { stdout, stderr } = await execFileAsync(bin, args, {

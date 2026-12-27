@@ -108,7 +108,42 @@ test("all starter templates compile to PDF and export to clean DOCX when binarie
   }
 });
 
-test("5-paper regression suite converts via Pandoc (or verifies exact CLI contract when offline)", async () => {
+test("DOCX resolves citations from two comma-separated bibliographies", async (t) => {
+  if (!(await probeBinary("pandoc")).available) {
+    t.skip("pandoc binary not installed");
+    return;
+  }
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-multi-bib-"));
+  try {
+    await fs.mkdir(path.join(ws, "refs"));
+    await fs.writeFile(path.join(ws, "main.tex"), [
+      "\\documentclass{article}",
+      "\\begin{document}",
+      "See \\cite{first} and \\cite{second}.",
+      "\\bibliography{alpha, refs/beta.bib}",
+      "\\end{document}",
+    ].join("\n"));
+    await fs.writeFile(path.join(ws, "alpha.bib"),
+      "@book{first, author={Frost, Ada}, title={Alpine Maps}, year={2020}}");
+    await fs.writeFile(path.join(ws, "refs", "beta.bib"),
+      "@book{second, author={Rivera, Ben}, title={Coastal Charts}, year={2021}}");
+
+    const result = await exportDocxProject({ projectRoot: ws, entryFile: "main.tex" });
+    assert.equal(result.ok, true, result.log);
+    assert(result.docx);
+    const xml = decodeZip(result.docx).find((e) => e.name === "word/document.xml")?.data.toString("utf8");
+    assert(xml);
+    const text = xml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    assert.match(text, /See .*Frost.* and .*Rivera/);
+    assert.match(text, /Alpine Maps/i);
+    assert.match(text, /Coastal Charts/i);
+    assert.doesNotMatch(result.log, /citation .* not found/i);
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+  }
+});
+
+test("5-paper regression suite converts via Pandoc (or verifies exact CLI contract when offline)", async (t) => {
   const realPandoc = await probeBinary("pandoc");
   const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-pandoc-shim-"));
   const shimScript = path.join(binDir, "fake-pandoc.mjs");
@@ -129,6 +164,27 @@ test("5-paper regression suite converts via Pandoc (or verifies exact CLI contra
   );
 
   try {
+    await t.test("passes each available bibliography once in declaration order", async () => {
+      const ws = path.join(binDir, "paper");
+      await fs.mkdir(ws);
+      await fs.writeFile(path.join(ws, "main.tex"),
+        "% \\bibliography{unused}\n\\bibliography{missing, zeta, alpha.bib, zeta.bib}");
+      for (const name of ["alpha.bib", "zeta.bib", "unused.bib"]) {
+        await fs.writeFile(path.join(ws, name), "");
+      }
+      const result = await exportDocxProject({
+        projectRoot: ws,
+        entryFile: "main.tex",
+        pandocBin: process.execPath,
+        pandocPrefixArgs: [shimScript],
+      });
+      assert(result.ok && result.docx, result.log);
+      const { args }: { args: string[] } = JSON.parse(result.docx.subarray(4).toString("utf8"));
+      assert.equal(args.filter((a) => a === "--citeproc").length, 1);
+      const bibs = args.filter((a) => a.startsWith("--bibliography="));
+      assert.deepEqual(bibs.map((a) => path.basename(a.slice("--bibliography=".length))), ["zeta.bib", "alpha.bib"]);
+    });
+
     for (const slug of PAPER_SLUGS) {
       const paperDir = path.join(FIXTURES_DIR, slug);
       const stat = await fs.stat(paperDir);
