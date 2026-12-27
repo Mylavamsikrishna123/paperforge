@@ -202,6 +202,7 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
   }
 
   const out: ZipEntry[] = [];
+  const seenPaths = new Set<string>();
   let cursor = cdOffset;
   let totalBytes = 0;
 
@@ -235,6 +236,13 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
     if (!cleanName || cleanName.startsWith("__MACOSX/") || cleanName.split("/").pop() === ".DS_Store") {
       continue;
     }
+
+    // Reject ambiguous destinations before import can clear or overwrite the workspace.
+    const pathKey = cleanName.toLowerCase();
+    if (seenPaths.has(pathKey)) {
+      throw new ZipFormatError(`Duplicate ZIP entry: ${cleanName}`);
+    }
+    seenPaths.add(pathKey);
 
     if (totalBytes + uncompressedSize > maxTotalBytes) {
       throw new ZipFormatError(`ZIP uncompressed size exceeds limit (${maxTotalBytes} bytes).`);
