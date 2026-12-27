@@ -47,6 +47,7 @@ html, body, #root {
 }
 
 .brand-group {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -70,6 +71,58 @@ html, body, #root {
   font-weight: 700;
   font-size: 0.85rem;
   flex-shrink: 0;
+}
+
+.shortcut-help {
+  flex-shrink: 0;
+}
+
+.shortcut-help-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: 280px;
+  max-width: calc(100vw - 28px);
+  padding: 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+  font-size: 0.76rem;
+}
+
+.shortcut-help-panel h2 {
+  margin: 0 0 10px;
+  font-size: 0.85rem;
+}
+
+.shortcut-help-panel dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
+  margin: 0;
+}
+
+.shortcut-help-panel dd {
+  margin: 0;
+}
+
+.shortcut-help-panel kbd {
+  font: inherit;
+  font-family: ui-monospace, Menlo, monospace;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--muted-bg);
+  white-space: nowrap;
+}
+
+.shortcut-help-panel p {
+  margin: 10px 0 0;
+  color: var(--muted);
 }
 
 .workspace-path {
