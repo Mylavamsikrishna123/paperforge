@@ -3,7 +3,17 @@ import { autocompletion, type CompletionContext } from "@codemirror/autocomplete
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@codemirror/language";
+import { StreamLanguage, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+
+const paperforgeHighlightStyle = HighlightStyle.define([
+  { tag: [tags.keyword, tags.tagName, tags.macroName], color: "var(--syn-keyword)" },
+  { tag: [tags.atom, tags.typeName, tags.meta], color: "var(--syn-atom)" },
+  { tag: tags.string, color: "var(--syn-string)" },
+  { tag: tags.comment, color: "var(--syn-comment)", fontStyle: "italic" },
+  { tag: [tags.bracket, tags.punctuation], color: "var(--syn-bracket)" },
+  { tag: tags.number, color: "var(--syn-number)" },
+]);
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
@@ -153,7 +163,7 @@ export function LatexEditor({
         highlightActiveLine(),
         lintGutter(),
         StreamLanguage.define(stex),
-        syntaxHighlighting(defaultHighlightStyle),
+        syntaxHighlighting(paperforgeHighlightStyle),
         autocompletion({ override: [citeCompletionSource] }),
         saveCompileKeymap,
         ...collabExtensions,

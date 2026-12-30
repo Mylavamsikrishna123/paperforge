@@ -2,6 +2,16 @@
 
 All notable changes to PaperForge are documented in this file.
 
+## [0.2.3] - 2026-12-30
+
+### Added
+- **Dark mode toggle (`#1`):** Added a `Dark` / `Light` theme toggle in the top bar persisted in `localStorage`, complete `[data-theme="dark"]` UI variables, and theme-aware CodeMirror syntax highlighting (`HighlightStyle` backed by `--syn-*` CSS variables).
+- **Collapsible folders in `FileTree` (`#3`):** Nested workspace directories now render as collapsible folder nodes (`aria-expanded`) without disturbing active file selection.
+- **Word & character count footer (`#6`):** Added `.editor-footer` displaying live LaTeX prose word count, character count, and current cursor line (`Ln X`).
+
+### Fixed
+- **CodeMirror overflow:** Added `.cm-editor { overflow: hidden; }` so editor borders clip scrollbars cleanly across viewports.
+
 ## [0.2.2] - 2026-12-30
 
 ### Added

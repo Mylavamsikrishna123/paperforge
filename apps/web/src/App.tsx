@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   applyTemplate,
   compileProject,
@@ -50,6 +50,31 @@ const VisualEditor = lazy(() =>
 );
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
+const THEME_STORAGE_KEY = "paperforge.theme";
+
+function loadThemePref(): "light" | "dark" {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === "dark" || stored === "light") return stored;
+  } catch {
+    // Ignore localStorage failures in restricted environments
+  }
+  return "light";
+}
+
+function countLatexProse(text: string): { words: number; chars: number } {
+  const chars = text.length;
+  if (!text.trim()) return { words: 0, chars };
+  const stripped = text
+    .replace(/(^|[^\\])%.*$/gm, "$1")
+    .replace(/\\(?:begin|end)\{[^}]*\}/g, " ")
+    .replace(/\\(?:cite|citep|citet|parencite|textcite|autocite|ref|eqref|autoref|cref|label|usepackage|documentclass|bibliographystyle|bibliography|includegraphics)(?:\[[^\]]*\])?\{[^}]*\}/g, " ")
+    .replace(/\\[a-zA-Z@]+\*?/g, " ")
+    .replace(/[{}[\]$&_^~]/g, " ")
+    .trim();
+  const words = stripped ? stripped.split(/\s+/).length : 0;
+  return { words, chars };
+}
 
 function loadAutoCompilePref(): boolean {
   try {
@@ -177,6 +202,7 @@ export function App() {
   const [bibEntries, setBibEntries] = useState<BibEntrySummary[]>([]);
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
+  const [theme, setTheme] = useState<"light" | "dark">(loadThemePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
   const [lastCompileDurationMs, setLastCompileDurationMs] = useState<number | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +215,17 @@ export function App() {
   savedContentRef.current = savedContent;
   const latestContentRef = useRef(content);
   latestContentRef.current = content;
+
+  const wordStats = useMemo(() => countLatexProse(content), [content]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore localStorage failures in restricted environments
+    }
+  }, [theme]);
 
   const dirty = content !== savedContent;
 
@@ -791,6 +828,15 @@ export function App() {
           <span className={`pill ${health?.pandoc.available ? "pill-ok" : "pill-warn"}`}>
             {health?.pandoc.available ? "Pandoc Ready" : "Pandoc Missing"}
           </span>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+            aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            title="Toggle light/dark theme"
+          >
+            {theme === "dark" ? "Light" : "Dark"}
+          </button>
           <button type="button" className="btn btn-secondary" onClick={() => setFolderModalOpen(true)}>
             Open Folder
           </button>
@@ -1067,6 +1113,16 @@ export function App() {
               )}
             </div>
           </div>
+
+          {activeFile && (
+            <div className="editor-footer" aria-label="Document statistics">
+              <span>
+                {wordStats.words.toLocaleString()} word{wordStats.words === 1 ? "" : "s"} ·{" "}
+                {wordStats.chars.toLocaleString()} char{wordStats.chars === 1 ? "" : "s"}
+              </span>
+              <span>Ln {cursorLine}</span>
+            </div>
+          )}
 
           {showErrorPanel && diagnostics.length > 0 && (
             <aside className="error-panel" aria-label="Compiler diagnostics">
