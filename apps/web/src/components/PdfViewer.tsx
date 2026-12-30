@@ -15,6 +15,7 @@ export interface PdfHighlightTarget {
 
 export interface PdfViewerProps {
   pdfUrl: string;
+  projectRoot?: string;
   synctexAvailable: boolean;
   highlight: PdfHighlightTarget | null;
   onPageClick: (page: number, xPt: number, yPt: number) => void;
@@ -25,14 +26,32 @@ interface PageSize {
   heightPt: number;
 }
 
+function getZoomStorageKey(projectRoot?: string): string {
+  return `paperforge.pdfZoom:${projectRoot || "default"}`;
+}
+
+function loadSavedZoom(projectRoot?: string): number {
+  try {
+    const raw = window.localStorage.getItem(getZoomStorageKey(projectRoot));
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed >= 0.6 && parsed <= 2.2) {
+      return Number(parsed.toFixed(2));
+    }
+  } catch {
+    // Ignore localStorage restrictions
+  }
+  return 1.1;
+}
+
 /**
  * Renders multi-page compiled PDFs onto HiDPI Canvas elements with click-to-source and forward-SyncTeX highlight overlays.
  */
-export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: PdfViewerProps) {
+export function PdfViewer({ pdfUrl, projectRoot, synctexAvailable, highlight, onPageClick }: PdfViewerProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
   const wrapperRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const [zoom, setZoom] = useState(1.1);
+  const [zoom, setZoom] = useState(() => loadSavedZoom(projectRoot));
+  const [currentPage, setCurrentPage] = useState(1);
   const [loadedDoc, setLoadedDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [pageSizes, setPageSizes] = useState<PageSize[]>([]);
   const [renderErr, setRenderErr] = useState<string | null>(null);
@@ -40,6 +59,20 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
   const onPageClickRef = useRef(onPageClick);
   onPageClickRef.current = onPageClick;
   const prevZoomRef = useRef(zoom);
+
+  useEffect(() => {
+    setZoom(loadSavedZoom(projectRoot));
+  }, [projectRoot]);
+
+  const updateZoom = (next: number) => {
+    const clamped = Math.min(2.2, Math.max(0.6, Number(next.toFixed(2))));
+    setZoom(clamped);
+    try {
+      window.localStorage.setItem(getZoomStorageKey(projectRoot), String(clamped));
+    } catch {
+      // Ignore localStorage restrictions
+    }
+  };
 
   // 1. Load PDF document and compute logical page sizes
   useEffect(() => {
@@ -160,6 +193,25 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
     return () => window.clearTimeout(timer);
   }, [highlight, pageSizes]);
 
+  const handleScroll = () => {
+    const container = scrollRef.current;
+    if (!container || pageSizes.length === 0) return;
+    const viewportMid = container.scrollTop + container.clientHeight / 2;
+    let bestPage = 1;
+    let bestDist = Infinity;
+    for (let p = 1; p <= pageSizes.length; p++) {
+      const wrapper = wrapperRefs.current.get(p);
+      if (!wrapper) continue;
+      const mid = wrapper.offsetTop + wrapper.offsetHeight / 2;
+      const dist = Math.abs(mid - viewportMid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestPage = p;
+      }
+    }
+    setCurrentPage(bestPage);
+  };
+
   if (renderErr) {
     return (
       <div className="preview-placeholder">
@@ -175,14 +227,14 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
     <div className="pdf-canvas-shell">
       <div className="pdf-toolbar">
         <span className="pdf-page-count">
-          {pageSizes.length} page{pageSizes.length === 1 ? "" : "s"}
+          {pageSizes.length > 0 ? `Page ${Math.min(currentPage, pageSizes.length)} / ${pageSizes.length}` : "0 pages"}
           {synctexAvailable ? " • Click PDF -> Source" : ""}
         </span>
         <div className="pdf-zoom-controls">
           <button
             type="button"
             className="file-tree-add-btn"
-            onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.15).toFixed(2))))}
+            onClick={() => updateZoom(zoom - 0.15)}
             aria-label="Zoom out PDF"
           >
             -
@@ -191,7 +243,7 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
           <button
             type="button"
             className="file-tree-add-btn"
-            onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+            onClick={() => updateZoom(zoom + 0.15)}
             aria-label="Zoom in PDF"
           >
             +
@@ -199,7 +251,7 @@ export function PdfViewer({ pdfUrl, synctexAvailable, highlight, onPageClick }: 
         </div>
       </div>
 
-      <div ref={scrollRef} className="pdf-scroll-area" role="region" aria-label="PDF pages">
+      <div ref={scrollRef} className="pdf-scroll-area" role="region" aria-label="PDF pages" onScroll={handleScroll}>
         {pageSizes.map((size, idx) => {
           const pageNum = idx + 1;
           const flash = activeFlash && activeFlash.page === pageNum ? activeFlash : null;

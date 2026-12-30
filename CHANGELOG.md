@@ -2,6 +2,18 @@
 
 All notable changes to PaperForge are documented in this file.
 
+## [0.2.2] - 2026-12-30
+
+### Added
+- **BibTeX `\cite{` Autocomplete (`LatexEditor.tsx`, `App.tsx`):** Suggests citation keys, authors, years, and titles from project `.bib` files inside CodeMirror (`#8`).
+- **Workspace `.zip` Drag-and-Drop (`App.tsx`, `styles.css`):** Drop Prism or Overleaf `.zip` archives directly onto the workspace to import and compile (`#7`).
+- **PDF Zoom Persistence & Page Counter (`PdfViewer.tsx`):** Persists PDF zoom level per workspace in `localStorage` and tracks `Page <current> / <total>` while scrolling (`#2`).
+- **Accessible Keyboard Shortcut Help (`App.tsx`, `styles.css`):** Added `?` shortcut popover (`ShortcutHelp`) via PR `#13` (`@25mohit`, `#9`).
+- **Multi-BibTeX & `siunitx`/`\multirow` DOCX Support (`compiler.ts`, `docxPrep.ts`):** Resolves multiple comma-separated `\bibliography{...}` files in declaration order via PR `#12` (`@hunzi114`, `#5`), normalizes `siunitx` `S[...]` columns, and flattens `\multirow` cells cleanly (`#4`).
+
+### Fixed
+- **Case-Insensitive ZIP Duplicate Guard (`zip.ts`):** Rejects colliding normalized ZIP entry paths (such as `Main.tex` and `main.tex`) before clearing or writing workspace files via PR `#11` (`@hunzi114`, `#10`).
+
 ## [0.2.1] - 2026-12-26
 
 ### Fixed

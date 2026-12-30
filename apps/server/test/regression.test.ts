@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { compileLatexProject, exportDocxProject, probeBinary } from "../src/compiler.ts";
+import { normalizeLatexForDocx } from "../src/docxPrep.ts";
 import { createPaperForgeServer } from "../src/server.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "../src/templates.ts";
 import { decodeZip } from "../src/zip.ts";
@@ -345,6 +346,50 @@ test("DOCX fix pass normalizes tabularx, resizebox, eqref/autoref, and embeds lo
     assert(plain.includes("Table 1"), "Expected \\autoref{tab:res} to resolve to Table 1");
     assert(plain.includes("Figure 1"), "Expected \\cref{fig:plot} to resolve to Figure 1");
     assert(plain.includes("Accuracy Curve"), "Expected figure caption");
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("DOCX normalizes siunitx S columns and flattens \\multirow cells cleanly", async (t) => {
+  const input = [
+    "\\documentclass{article}",
+    "\\usepackage{booktabs,siunitx,multirow}",
+    "\\begin{document}",
+    "\\begin{table}[h]",
+    "\\caption{Ablation}\\label{tab:ablation}",
+    "\\begin{tabular}{l S[table-format=2.2] S}",
+    "\\toprule",
+    "Group & {Score} & {Delta} \\\\",
+    "\\midrule",
+    "\\multirow{2}{*}{Baseline} & 91.40 & 0.12 \\\\",
+    " & 92.10 & 0.82 \\\\",
+    "\\bottomrule",
+    "\\end{tabular}",
+    "\\end{table}",
+    "\\end{document}",
+  ].join("\n");
+
+  const prepared = normalizeLatexForDocx(input, []);
+  assert(prepared.includes("\\begin{tabular}{lrr}"), `Expected normalized tabular spec, got:\n${prepared}`);
+  assert(!prepared.includes("\\multirow"), "Expected \\multirow macro to be flattened");
+  assert(prepared.includes("Baseline & 91.40 & 0.12"), "Expected flattened \\multirow cell text");
+
+  if (!(await probeBinary("pandoc")).available) {
+    t.skip("pandoc binary not installed");
+    return;
+  }
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-siunitx-"));
+  try {
+    await fs.writeFile(path.join(ws, "main.tex"), input, "utf8");
+    const res = await exportDocxProject({ projectRoot: ws, entryFile: "main.tex" });
+    assert.equal(res.ok, true, res.log);
+    assert(res.docx);
+    const docXml = decodeZip(res.docx).find((e) => e.name === "word/document.xml")?.data.toString("utf8") || "";
+    assert(/<w:tbl>/.test(docXml), "Expected native Word <w:tbl> for siunitx/multirow table");
+    const plain = docXml.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    assert(plain.includes("Baseline"), "Expected Baseline cell in DOCX");
+    assert(plain.includes("91.40"), "Expected numeric cell in DOCX");
   } finally {
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

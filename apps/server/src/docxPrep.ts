@@ -193,11 +193,80 @@ function normalizeTableColumns(spec: string, customColMap: Map<string, string>):
     } else if (customColMap.has(ch)) {
       out += customColMap.get(ch)!;
     } else if (ch === "S" || ch === "L" || ch === "R" || ch === "C") {
+      if (ch === "S" && spec[i + 1] === "[") {
+        let depth = 0;
+        let j = i + 1;
+        while (j < spec.length) {
+          if (spec[j] === "[") depth++;
+          else if (spec[j] === "]") {
+            depth--;
+            if (depth === 0) {
+              i = j;
+              break;
+            }
+          }
+          j++;
+        }
+      }
       out += ch === "L" ? "l" : ch === "C" ? "c" : "r";
     }
     i++;
   }
   return out || "l";
+}
+
+function flattenMultirow(text: string): string {
+  // \multirow[vpos]{nrows}[bigstruts]{width}[vmove]{text}
+  let out = "";
+  let cursor = 0;
+  const token = "\\multirow";
+  while (cursor < text.length) {
+    const idx = text.indexOf(token, cursor);
+    if (idx < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    const afterName = idx + token.length;
+    if (afterName < text.length && /[A-Za-z@]/.test(text[afterName])) {
+      out += text.slice(cursor, afterName);
+      cursor = afterName;
+      continue;
+    }
+    let scan = afterName;
+    const skipOpt = () => {
+      while (scan < text.length && /\s/.test(text[scan])) scan++;
+      if (text[scan] === "[") {
+        const end = text.indexOf("]", scan + 1);
+        if (end > 0) scan = end + 1;
+      }
+    };
+    skipOpt();
+    const nrows = readBraceArg(text, scan);
+    if (!nrows) {
+      out += text.slice(cursor, afterName);
+      cursor = afterName;
+      continue;
+    }
+    scan = nrows.nextIdx;
+    skipOpt();
+    const width = readBraceArg(text, scan);
+    if (!width) {
+      out += text.slice(cursor, afterName);
+      cursor = afterName;
+      continue;
+    }
+    scan = width.nextIdx;
+    skipOpt();
+    const body = readBraceArg(text, scan);
+    if (!body) {
+      out += text.slice(cursor, afterName);
+      cursor = afterName;
+      continue;
+    }
+    out += text.slice(cursor, idx) + body.value;
+    cursor = body.nextIdx;
+  }
+  return out;
 }
 
 function findMatchingAsset(targetRaw: string, workspaceFilesLower: Map<string, string>): string | null {
@@ -261,11 +330,16 @@ export function normalizeLatexForDocx(rawSource: string, workspaceFiles: string[
     return `\\paragraph*{Keywords:} ${cleanedKw}`;
   });
 
-  // 3. Normalize tabularx / tabular* + booktabs optional rule arguments
+  // 3. Normalize tabular / tabularx / tabular* + multirow + booktabs optional rule arguments
   tex = tex.replace(
     /\\begin\{(tabularx|tabular\*)\}\{[^}]*\}\{([^}]*)\}/g,
     (_m, _env: string, spec: string) => `\\begin{tabular}{${normalizeTableColumns(spec, customColMap)}}`
   );
+  tex = tex.replace(
+    /\\begin\{tabular\}\{([^}]*)\}/g,
+    (_m, spec: string) => `\\begin{tabular}{${normalizeTableColumns(spec, customColMap)}}`
+  );
+  tex = flattenMultirow(tex);
   tex = tex.replace(/\\end\{(?:tabularx|tabular\*)\}/g, "\\end{tabular}");
   tex = tex.replace(/\\(toprule|midrule|bottomrule)\[[^\]]*\]/g, "\\$1");
   tex = tex.replace(/\\cmidrule(?:\([^)]*\))?\{[^}]*\}/g, "\\midrule");

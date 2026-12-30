@@ -200,10 +200,32 @@ html, body, #root {
 .btn-link:hover { text-decoration: underline; }
 
 .split-workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template-columns: 1fr 1fr;
+}
+
+.zip-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(24, 24, 27, 0.22);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.zip-drop-card {
+  padding: 18px 26px;
+  border-radius: 10px;
+  border: 2px dashed var(--accent);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.92rem;
+  font-weight: 600;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
 }
 
 .pane {

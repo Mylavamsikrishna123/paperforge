@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { autocompletion, type CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -6,6 +7,7 @@ import { StreamLanguage, syntaxHighlighting, defaultHighlightStyle } from "@code
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
+import type { BibEntrySummary } from "../aiDiff";
 import type { CompileDiagnostic } from "../api";
 import type { YjsRoomConnection } from "../yjsClient";
 
@@ -29,6 +31,7 @@ interface LatexEditorProps {
   diagnostics: CompileDiagnostic[];
   jumpTarget: JumpTarget | null;
   collab?: YjsRoomConnection | null;
+  bibEntries?: BibEntrySummary[];
   onChange: (nextValue: string) => void;
   onSave: () => void;
   onCompile: () => void;
@@ -38,12 +41,16 @@ interface LatexEditorProps {
   onOpenAiEdit?: () => void;
 }
 
+const CITE_COMPLETION_RE =
+  /\\(?:cite|citep|citet|parencite|textcite|autocite|nocite|footcite)[a-zA-Z*]*\s*(?:\[[^\]]*\]\s*)*\{(?:[^}]*,\s*)?([A-Za-z0-9_.:-]*)$/;
+
 export function LatexEditor({
   filePath,
   value,
   diagnostics,
   jumpTarget,
   collab = null,
+  bibEntries = [],
   onChange,
   onSave,
   onCompile,
@@ -54,6 +61,8 @@ export function LatexEditor({
 }: LatexEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const bibEntriesRef = useRef<BibEntrySummary[]>(bibEntries);
+  bibEntriesRef.current = bibEntries;
   const callbacksRef = useRef({
     onChange,
     onSave,
@@ -119,6 +128,24 @@ export function LatexEditor({
         ]
       : [history(), keymap.of([...defaultKeymap, ...historyKeymap])];
 
+    const citeCompletionSource = (context: CompletionContext) => {
+      const match = context.matchBefore(CITE_COMPLETION_RE);
+      if (!match) return null;
+      const prefix = CITE_COMPLETION_RE.exec(match.text)?.[1] ?? "";
+      const entries = bibEntriesRef.current;
+      if (entries.length === 0) return null;
+      return {
+        from: context.pos - prefix.length,
+        options: entries.map((entry) => ({
+          label: entry.key,
+          type: "keyword",
+          detail: entry.year ? `${entry.author} (${entry.year})` : entry.author,
+          info: entry.title,
+        })),
+        validFor: /^[A-Za-z0-9_.:-]*$/,
+      };
+    };
+
     const state = EditorState.create({
       doc: collab ? collab.ytext.toString() : value,
       extensions: [
@@ -127,6 +154,7 @@ export function LatexEditor({
         lintGutter(),
         StreamLanguage.define(stex),
         syntaxHighlighting(defaultHighlightStyle),
+        autocompletion({ override: [citeCompletionSource] }),
         saveCompileKeymap,
         ...collabExtensions,
         EditorView.lineWrapping,

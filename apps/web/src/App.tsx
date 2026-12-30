@@ -24,7 +24,7 @@ import {
   type ProjectComment,
   type TemplateInfo,
 } from "./api";
-import type { AiEditPresetId } from "./aiDiff";
+import { extractBibEntries, type AiEditPresetId, type BibEntrySummary } from "./aiDiff";
 import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
 import { AiEditModal } from "./components/AiEditModal";
@@ -173,6 +173,8 @@ export function App() {
   const [aiSettings, setAiSettings] = useState<AiSettings>(() => loadAiSettings());
   const [editorMode, setEditorMode] = useState<"latex" | "visual">("latex");
   const [showFilesMobile, setShowFilesMobile] = useState(false);
+  const [zipDragActive, setZipDragActive] = useState(false);
+  const [bibEntries, setBibEntries] = useState<BibEntrySummary[]>([]);
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
@@ -568,10 +570,7 @@ export function App() {
     }
   };
 
-  const handleImportZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const importZipFile = async (file: File) => {
     try {
       stopLiveCollab();
       setStatusMsg(`Importing ${file.name}...`);
@@ -598,6 +597,41 @@ export function App() {
       setStatusMsg(err instanceof Error ? err.message : "ZIP import failed");
     }
   };
+
+  const handleImportZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    await importZipFile(file);
+  };
+
+  // Keep BibTeX entries synced for CodeMirror \cite{ autocomplete
+  useEffect(() => {
+    let cancelled = false;
+    const bibFiles = files.filter((f) => f.toLowerCase().endsWith(".bib"));
+    if (bibFiles.length === 0) {
+      setBibEntries([]);
+      return;
+    }
+    (async () => {
+      const bibTexts: string[] = [];
+      for (const bibPath of bibFiles) {
+        if (bibPath === activeFile) {
+          bibTexts.push(content);
+        } else {
+          try {
+            bibTexts.push((await readFile(bibPath)).content);
+          } catch {
+            // Skip unreadable bib file
+          }
+        }
+      }
+      if (!cancelled) setBibEntries(extractBibEntries(bibTexts));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [files, activeFile, activeFile.toLowerCase().endsWith(".bib") ? content : ""]);
 
   const handleDownloadZip = async () => {
     try {
@@ -891,7 +925,33 @@ export function App() {
         </div>
       </header>
 
-      <main className="split-workspace">
+      <main
+        className={`split-workspace ${zipDragActive ? "zip-drag-active" : ""}`}
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.items || []).some((item) => item.kind === "file")) {
+            e.preventDefault();
+            setZipDragActive(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setZipDragActive(false);
+          }
+        }}
+        onDrop={(e) => {
+          setZipDragActive(false);
+          const dropped = Array.from(e.dataTransfer.files || []).find((f) => f.name.toLowerCase().endsWith(".zip"));
+          if (dropped) {
+            e.preventDefault();
+            void importZipFile(dropped);
+          }
+        }}
+      >
+        {zipDragActive && (
+          <div className="zip-drop-overlay" aria-live="polite">
+            <div className="zip-drop-card">Drop .zip project archive to import into PaperForge</div>
+          </div>
+        )}
         <section className="pane pane-left" aria-label="LaTeX editor">
           <div className="pane-header">
             <div className="active-file-meta">
@@ -992,6 +1052,7 @@ export function App() {
                     diagnostics={diagnostics}
                     jumpTarget={jumpTarget}
                     collab={collabConn}
+                    bibEntries={bibEntries}
                     onChange={setContent}
                     onSave={handleSaveAndCompile}
                     onCompile={() => (dirty ? handleSaveAndCompile() : runCompile())}
@@ -1097,6 +1158,7 @@ export function App() {
               <Suspense fallback={<div className="preview-placeholder">Loading PDF viewer...</div>}>
                 <PdfViewer
                   pdfUrl={pdfUrl}
+                  projectRoot={projectRoot}
                   synctexAvailable={synctexAvailable}
                   highlight={pdfHighlight}
                   onPageClick={handlePdfClick}
