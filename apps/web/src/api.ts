@@ -1,3 +1,6 @@
+export type LatexEngine = "tectonic" | "pdflatex" | "xelatex" | "lualatex";
+export type RequestedEngine = LatexEngine | "auto";
+
 export interface BinaryStatus {
   available: boolean;
   version: string | null;
@@ -8,6 +11,7 @@ export interface HealthResponse {
   projectRoot: string;
   tectonic: BinaryStatus;
   pandoc: BinaryStatus;
+  engines?: Record<LatexEngine, BinaryStatus>;
 }
 
 export interface CompileDiagnostic {
@@ -22,6 +26,7 @@ export interface CompileDiagnostic {
 export type CompileOutcome =
   | {
       ok: true;
+      engine?: LatexEngine;
       pdfBlob: Blob;
       durationMs: number;
       synctexAvailable: boolean;
@@ -119,14 +124,18 @@ export async function openProjectFolder(
   return res.json();
 }
 
-export async function compileProject(entry: string, signal?: AbortSignal): Promise<CompileOutcome> {
+export async function compileProject(
+  entry: string,
+  signal?: AbortSignal,
+  engine: RequestedEngine = "auto"
+): Promise<CompileOutcome> {
   let res: Response;
   try {
     res = await fetch("/api/compile", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal,
-      body: JSON.stringify({ entry, format: "json" }),
+      body: JSON.stringify({ entry, engine, format: "json" }),
     });
   } catch (err) {
     if ((err as Error)?.name === "AbortError") {
@@ -139,6 +148,7 @@ export async function compileProject(entry: string, signal?: AbortSignal): Promi
     const contentType = res.headers.get("content-type") || "";
     if (contentType.includes("application/json")) {
       const payload = (await res.json()) as {
+        engine?: LatexEngine;
         pdfBase64: string;
         durationMs: number;
         synctexAvailable: boolean;
@@ -150,6 +160,7 @@ export async function compileProject(entry: string, signal?: AbortSignal): Promi
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       return {
         ok: true,
+        engine: payload.engine,
         pdfBlob: new Blob([bytes], { type: "application/pdf" }),
         durationMs: Number(payload.durationMs || 0),
         synctexAvailable: Boolean(payload.synctexAvailable),

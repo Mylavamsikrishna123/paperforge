@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { MAX_COMPILE_TIMEOUT_MS, compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
+import { MAX_COMPILE_TIMEOUT_MS, buildEngineArgs, compileLatexProject, parseTexDiagnostics, probeBinary } from "../src/compiler.ts";
 import { PathSecurityError, isLoopbackRequest, safeResolveInside } from "../src/security.ts";
 import { createPaperForgeServer, detectMainTex, ensureStarterProject } from "../src/server.ts";
 import { forwardSyncLookup, parseSyncTexContent, reverseSyncLookup } from "../src/synctex.ts";
@@ -1067,5 +1067,58 @@ test("Server blocks cross-site Sec-Fetch-Site, non-JSON bodies, unconfined /api/
   } finally {
     await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     await fs.rm(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("Multi-engine CompilerDriver enforces no-shell-escape, validates /api/compile engine, and falls back in auto mode", async () => {
+  assert.ok(buildEngineArgs("tectonic", "/tmp/out", "/tmp/src/main.tex").includes("--untrusted"));
+  for (const eng of ["pdflatex", "xelatex", "lualatex"] as const) {
+    const args = buildEngineArgs(eng, "/tmp/out", "/tmp/src/main.tex");
+    assert.ok(args.includes("-no-shell-escape"), `${eng} must include -no-shell-escape`);
+    assert.ok(args.includes("-synctex=1"), `${eng} must include -synctex=1`);
+  }
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-engine-ws-"));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), "pf-engine-bin-"));
+  try {
+    await fs.writeFile(path.join(ws, "main.tex"), "\\documentclass{article}\\begin{document}Hi\\end{document}\n", "utf8");
+    const failTec = path.join(binDir, "fail-tec.mjs");
+    const okPdf = path.join(binDir, "ok-pdf.mjs");
+
+    await fs.writeFile(
+      failTec,
+      `if (process.argv.includes("--version")) { console.log("tectonic 0.17.0"); process.exit(0); }\nconsole.error("! LaTeX Error: File times.sty not found.");\nprocess.exit(1);\n`,
+      "utf8"
+    );
+    await fs.writeFile(
+      okPdf,
+      `import fs from "node:fs"; import path from "node:path";\nif (process.argv.includes("--version")) { console.log("pdfTeX 3.14159265"); process.exit(0); }\nconst outArg = process.argv.find((a) => a.startsWith("-output-directory="));\nconst outDir = outArg.slice("-output-directory=".length);\nfs.writeFileSync(path.join(outDir, "main.pdf"), "%PDF-1.4 mock\\n");\n`,
+      "utf8"
+    );
+
+    const fallbackResult = await compileLatexProject({
+      projectRoot: ws,
+      entryFile: "main.tex",
+      engine: "auto",
+      engineBins: { tectonic: process.execPath, pdflatex: process.execPath },
+      enginePrefixArgs: { tectonic: [failTec], pdflatex: [okPdf] },
+    });
+    assert.equal(fallbackResult.ok, true);
+    assert.equal(fallbackResult.engine, "pdflatex");
+
+    await withServer({ projectRoot: ws }, async (base) => {
+      const h = (await (await fetch(`${base}/api/health`)).json()) as { engines?: Record<string, { available: boolean }> };
+      assert.ok(h.engines && "tectonic" in h.engines && "pdflatex" in h.engines && "xelatex" in h.engines && "lualatex" in h.engines);
+
+      const badEngine = await fetch(`${base}/api/compile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entry: "main.tex", engine: "rubber" }),
+      });
+      assert.equal(badEngine.status, 400);
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    await fs.rm(binDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

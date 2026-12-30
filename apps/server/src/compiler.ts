@@ -13,10 +13,36 @@ export { parseTexDiagnostics, type CompileDiagnostic, type DiagnosticSeverity };
 
 const execFileAsync = promisify(execFile);
 
+export type LatexEngine = "tectonic" | "pdflatex" | "xelatex" | "lualatex";
+export type RequestedEngine = LatexEngine | "auto";
+export const LATEX_ENGINES: readonly LatexEngine[] = ["tectonic", "pdflatex", "xelatex", "lualatex"];
+
 export interface BinaryStatus {
   available: boolean;
   version: string | null;
   path?: string;
+}
+
+export async function probeEngines(tectonicOverride?: string): Promise<Record<LatexEngine, BinaryStatus>> {
+  const [tectonic, pdflatex, xelatex, lualatex] = await Promise.all([
+    probeBinary("tectonic", tectonicOverride),
+    probeBinary("pdflatex"),
+    probeBinary("xelatex"),
+    probeBinary("lualatex"),
+  ]);
+  return { tectonic, pdflatex, xelatex, lualatex };
+}
+
+export function buildEngineArgs(
+  engine: LatexEngine,
+  outDir: string,
+  stagedEntry: string,
+  prefixArgs: string[] = []
+): string[] {
+  if (engine === "tectonic") {
+    return [...prefixArgs, "--untrusted", "--synctex", "--keep-logs", "--outdir", outDir, stagedEntry];
+  }
+  return ["-no-shell-escape", "-interaction=nonstopmode", "-halt-on-error", "-synctex=1", `-output-directory=${outDir}`, stagedEntry];
 }
 
 const WINDOWS_FALLBACKS: Record<string, string[]> = {
@@ -78,6 +104,7 @@ export interface CompileResult {
   ok: boolean;
   aborted?: boolean;
   missingBinary?: string;
+  engine?: LatexEngine;
   durationMs: number;
   pdf?: Buffer;
   synctex?: SyncTexIndex;
@@ -212,13 +239,15 @@ async function stageProjectDirectory(
 export async function compileLatexProject(options: {
   projectRoot: string;
   entryFile: string;
+  engine?: RequestedEngine;
+  engineBins?: Partial<Record<LatexEngine, string>>;
+  enginePrefixArgs?: Partial<Record<LatexEngine, string[]>>;
   tectonicBin?: string;
   tectonicPrefixArgs?: string[];
   timeoutMs?: number;
   signal?: AbortSignal;
 }): Promise<CompileResult> {
   const started = Date.now();
-  const bin = await resolveExecutable("tectonic", options.tectonicBin);
   const prefixArgs = options.tectonicPrefixArgs || [];
   await safeResolveInside(options.projectRoot, options.entryFile);
 
@@ -229,6 +258,13 @@ export async function compileLatexProject(options: {
   const stem = path.basename(options.entryFile, path.extname(options.entryFile));
   const readKeptTexLog = async () => fs.readFile(path.join(outDir, `${stem}.log`), "utf8").catch(() => "");
   const effectiveTimeoutMs = options.timeoutMs ?? MAX_COMPILE_TIMEOUT_MS;
+
+  const requested: RequestedEngine = options.engine ?? "auto";
+  const candidateEngines: LatexEngine[] = (() => {
+    if (requested !== "auto") return [requested];
+    if (options.tectonicBin) return ["tectonic"];
+    return ["tectonic", "pdflatex", "xelatex"];
+  })();
 
   try {
     const staged = await stageProjectDirectory(options.projectRoot, stageDir);
@@ -242,146 +278,209 @@ export async function compileLatexProject(options: {
     }
 
     const stagedEntry = await safeResolveInside(stageDir, options.entryFile);
-    const { stdout, stderr } = await execFileAsync(
-      bin,
-      [...prefixArgs, "--untrusted", "--synctex", "--keep-logs", "--outdir", outDir, stagedEntry],
-      {
-        cwd: stageDir,
-        timeout: effectiveTimeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        signal: options.signal,
-        windowsHide: true,
-      }
-    );
+    let lastFailure: CompileResult | null = null;
 
-    const cliOut = [stdout, stderr].filter(Boolean).join("\n");
-    const texLog = await readKeptTexLog();
-    const combinedLog = [cliOut, texLog].filter(Boolean).join("\n");
-    const pdfName = `${stem}.pdf`;
-    const pdfPath = path.join(outDir, pdfName);
-    const pdf = await fs.readFile(pdfPath);
-    if (pdf.length > MAX_COMPILE_PDF_BYTES) {
-      throw new Error(`Security policy: compiled PDF exceeds ${MAX_COMPILE_PDF_BYTES} bytes.`);
-    }
+    for (let idx = 0; idx < candidateEngines.length; idx++) {
+      const engine = candidateEngines[idx];
+      const override = engine === "tectonic" ? (options.engineBins?.tectonic ?? options.tectonicBin) : options.engineBins?.[engine];
+      const bin = await resolveExecutable(engine, override);
+      const enginePrefix =
+        engine === "tectonic"
+          ? (options.enginePrefixArgs?.tectonic ?? prefixArgs)
+          : (options.enginePrefixArgs?.[engine] ?? []);
+      const args = buildEngineArgs(engine, outDir, stagedEntry, enginePrefix);
+      const fullArgs = engine === "tectonic" ? args : [...enginePrefix, ...args];
 
-    let synctex: SyncTexIndex | undefined;
-    try {
-      const gzData = await fs.readFile(path.join(outDir, `${stem}.synctex.gz`));
-      const synctexText = zlib.gunzipSync(gzData).toString("utf8");
-      synctex = parseSyncTexContent(synctexText, stageDir, options.entryFile);
-    } catch {
       try {
-        const rawText = await fs.readFile(path.join(outDir, `${stem}.synctex`), "utf8");
-        synctex = parseSyncTexContent(rawText, stageDir, options.entryFile);
-      } catch {
-        // SyncTeX output absent (e.g. non-SyncTeX mock binary); leave undefined
-      }
-    }
+        const { stdout, stderr } = await execFileAsync(bin, fullArgs, {
+          cwd: stageDir,
+          timeout: effectiveTimeoutMs,
+          maxBuffer: 4 * 1024 * 1024,
+          signal: options.signal,
+          windowsHide: true,
+        });
 
-    return {
-      ok: true,
-      durationMs: Date.now() - started,
-      pdf,
-      synctex,
-      log: combinedLog,
-      diagnostics: parseTexDiagnostics(combinedLog, options.entryFile, stageDir),
-    };
-  } catch (err) {
-    const nodeErr = err as NodeJS.ErrnoException & {
-      stdout?: string;
-      stderr?: string;
-      killed?: boolean;
-      signal?: NodeJS.Signals | null;
-    };
-    const durationMs = Date.now() - started;
+        let extraOut = "";
+        if (engine !== "tectonic") {
+          const auxPath = path.join(outDir, `${stem}.aux`);
+          const auxText = await fs.readFile(auxPath, "utf8").catch(() => "");
+          if (/\\(?:citation|bibdata)\b/.test(auxText)) {
+            const bibtexStatus = await probeBinary("bibtex");
+            if (bibtexStatus.available && bibtexStatus.path) {
+              const bibEnv = {
+                ...process.env,
+                BIBINPUTS: `${stageDir}${path.delimiter}${process.env.BIBINPUTS || ""}`,
+                BSTINPUTS: `${stageDir}${path.delimiter}${process.env.BSTINPUTS || ""}`,
+              };
+              await execFileAsync(bibtexStatus.path, [stem], {
+                cwd: outDir,
+                timeout: Math.min(15_000, effectiveTimeoutMs),
+                signal: options.signal,
+                env: bibEnv,
+                windowsHide: true,
+              }).catch(() => {});
+            }
+          }
+          if (/\\(?:citation|bibdata|ref|pageref|eqref|tableofcontents)\b/.test(auxText) || auxText.length > 0) {
+            const pass2 = await execFileAsync(bin, fullArgs, {
+              cwd: stageDir,
+              timeout: effectiveTimeoutMs,
+              maxBuffer: 4 * 1024 * 1024,
+              signal: options.signal,
+              windowsHide: true,
+            }).catch(() => null);
+            if (pass2) extraOut = [pass2.stdout, pass2.stderr].filter(Boolean).join("\n");
+          }
+        }
 
-    if (nodeErr.name === "AbortError" || nodeErr.code === "ABORT_ERR" || options.signal?.aborted) {
-      return {
-        ok: false,
-        aborted: true,
-        durationMs,
-        log: "Compile canceled.",
-        diagnostics: [],
-      };
-    }
+        const cliOut = [stdout, stderr, extraOut].filter(Boolean).join("\n");
+        const texLog = await readKeptTexLog();
+        const combinedLog = [cliOut, texLog].filter(Boolean).join("\n");
+        const pdfPath = path.join(outDir, `${stem}.pdf`);
+        const pdf = await fs.readFile(pdfPath);
+        if (pdf.length > MAX_COMPILE_PDF_BYTES) {
+          throw new Error(`Security policy: compiled PDF exceeds ${MAX_COMPILE_PDF_BYTES} bytes.`);
+        }
 
-    if (nodeErr.killed && (nodeErr.signal === "SIGTERM" || nodeErr.signal === "SIGKILL")) {
-      const secs = Math.round(effectiveTimeoutMs / 1000);
-      return {
-        ok: false,
-        durationMs,
-        log: `Compile timed out after ${secs}s.`,
-        diagnostics: [
-          {
+        let synctex: SyncTexIndex | undefined;
+        try {
+          const gzData = await fs.readFile(path.join(outDir, `${stem}.synctex.gz`));
+          const synctexText = zlib.gunzipSync(gzData).toString("utf8");
+          synctex = parseSyncTexContent(synctexText, stageDir, options.entryFile);
+        } catch {
+          try {
+            const rawText = await fs.readFile(path.join(outDir, `${stem}.synctex`), "utf8");
+            synctex = parseSyncTexContent(rawText, stageDir, options.entryFile);
+          } catch {
+            // SyncTeX output absent (e.g. non-SyncTeX mock binary); leave undefined
+          }
+        }
+
+        return {
+          ok: true,
+          engine,
+          durationMs: Date.now() - started,
+          pdf,
+          synctex,
+          log: combinedLog,
+          diagnostics: parseTexDiagnostics(combinedLog, options.entryFile, stageDir),
+        };
+      } catch (err) {
+        const nodeErr = err as NodeJS.ErrnoException & {
+          stdout?: string;
+          stderr?: string;
+          killed?: boolean;
+          signal?: NodeJS.Signals | null;
+        };
+        const durationMs = Date.now() - started;
+
+        if (nodeErr.name === "AbortError" || nodeErr.code === "ABORT_ERR" || options.signal?.aborted) {
+          return { ok: false, aborted: true, engine, durationMs, log: "Compile canceled.", diagnostics: [] };
+        }
+
+        if (nodeErr.killed && (nodeErr.signal === "SIGTERM" || nodeErr.signal === "SIGKILL")) {
+          const secs = Math.round(effectiveTimeoutMs / 1000);
+          return {
+            ok: false,
+            engine,
+            durationMs,
+            log: `Compile timed out after ${secs}s.`,
+            diagnostics: [
+              {
+                file: options.entryFile,
+                line: null,
+                column: 1,
+                severity: "error",
+                message: "Compile timed out",
+                raw: `Compile timed out after ${secs}s (limit ${effectiveTimeoutMs} ms).`,
+              },
+            ],
+          };
+        }
+
+        if (nodeErr.code === "ENOENT") {
+          const missingResult: CompileResult = {
+            ok: false,
+            missingBinary: engine,
+            engine,
+            durationMs,
+            log: `${engine} binary '${bin}' was not found on PATH.`,
+            diagnostics: [
+              {
+                file: options.entryFile,
+                line: 1,
+                column: 1,
+                severity: "error",
+                message:
+                  engine === "tectonic"
+                    ? "Tectonic is not installed or not on PATH. Install tectonic or run PaperForge with Docker."
+                    : `${engine} is not installed or not on PATH.`,
+                raw: `${engine} binary '${bin}' was not found on PATH.`,
+              },
+            ],
+          };
+          if (!lastFailure) lastFailure = missingResult;
+          continue;
+        }
+
+        const streams = [nodeErr.stdout, nodeErr.stderr].filter(Boolean).join("\n");
+        const texLog = await readKeptTexLog();
+        const combinedLog = [streams, texLog].filter(Boolean).join("\n") || nodeErr.message || "";
+        const parsed = parseTexDiagnostics(combinedLog, options.entryFile, stageDir);
+
+        for (const d of parsed) {
+          if (d.severity === "error" && d.line === null && /File ended while scanning|Runaway argument/i.test(d.message)) {
+            try {
+              const targetPath = await safeResolveInside(stageDir, d.file);
+              const unclosedLine = findUnclosedBraceLine(await fs.readFile(targetPath, "utf8"));
+              if (unclosedLine !== null) d.line = unclosedLine;
+            } catch {
+              // Leave line: null if file is unreadable or outside stageDir
+            }
+          }
+        }
+        if (!parsed.some((d) => d.severity === "error")) {
+          const errorLine =
+            combinedLog
+              .split(/\r?\n/)
+              .find((l) => /^error:|^!|\bfatal\b|\bfailed\b/i.test(l.trim()))
+              ?.trim() || "LaTeX compilation failed — check compiler log for details.";
+          parsed.unshift({
             file: options.entryFile,
             line: null,
             column: 1,
             severity: "error",
-            message: "Compile timed out",
-            raw: `Compile timed out after ${secs}s (limit ${effectiveTimeoutMs} ms).`,
-          },
-        ],
-      };
-    }
-
-    if (nodeErr.code === "ENOENT") {
-      return {
-        ok: false,
-        missingBinary: "tectonic",
-        durationMs,
-        log: `Tectonic binary '${bin}' was not found on PATH.`,
-        diagnostics: [
-          {
-            file: options.entryFile,
-            line: 1,
-            column: 1,
-            severity: "error",
-            message: "Tectonic is not installed or not on PATH. Install tectonic or run PaperForge with Docker.",
-            raw: `Tectonic binary '${bin}' was not found on PATH.`,
-          },
-        ],
-      };
-    }
-
-    const streams = [nodeErr.stdout, nodeErr.stderr].filter(Boolean).join("\n");
-    const texLog = await readKeptTexLog();
-    const combinedLog = [streams, texLog].filter(Boolean).join("\n") || nodeErr.message || "";
-    const parsed = parseTexDiagnostics(combinedLog, options.entryFile, stageDir);
-
-    // Enrich EOF brace errors (`! File ended while scanning`) when TeX omits `l.<N>`
-    for (const d of parsed) {
-      if (d.severity === "error" && d.line === null && /File ended while scanning|Runaway argument/i.test(d.message)) {
-        try {
-          const targetPath = await safeResolveInside(stageDir, d.file);
-          const unclosedLine = findUnclosedBraceLine(await fs.readFile(targetPath, "utf8"));
-          if (unclosedLine !== null) d.line = unclosedLine;
-        } catch {
-          // Leave line: null if file is unreadable or outside stageDir
+            message: errorLine,
+            raw: errorLine,
+          });
         }
+
+        lastFailure = {
+          ok: false,
+          engine,
+          durationMs,
+          log: combinedLog,
+          diagnostics: parsed,
+        };
+
+        // In auto mode, only fall back from tectonic if a secondary engine exists; keep tectonic's diagnostics if fallback is missing
+        if (requested === "auto" && idx + 1 < candidateEngines.length) {
+          const nextProbe = await probeBinary(candidateEngines[idx + 1], options.engineBins?.[candidateEngines[idx + 1]]);
+          if (nextProbe.available) continue;
+        }
+        return lastFailure;
       }
     }
-    if (!parsed.some((d) => d.severity === "error")) {
-      const errorLine =
-        combinedLog
-          .split(/\r?\n/)
-          .find((l) => /^error:|^!|\bfatal\b|\bfailed\b/i.test(l.trim()))
-          ?.trim() || "LaTeX compilation failed — check compiler log for details.";
-      parsed.unshift({
-        file: options.entryFile,
-        line: null,
-        column: 1,
-        severity: "error",
-        message: errorLine,
-        raw: errorLine,
-      });
-    }
 
-    return {
-      ok: false,
-      durationMs,
-      log: combinedLog,
-      diagnostics: parsed,
-    };
+    return (
+      lastFailure || {
+        ok: false,
+        missingBinary: "tectonic",
+        durationMs: Date.now() - started,
+        log: "No LaTeX compiler found on PATH.",
+        diagnostics: [],
+      }
+    );
   } finally {
     await fs.rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 30 }).catch(() => {});
   }

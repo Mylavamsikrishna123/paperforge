@@ -22,6 +22,7 @@ import {
   type GitStatusReport,
   type HealthResponse,
   type ProjectComment,
+  type RequestedEngine,
   type TemplateInfo,
 } from "./api";
 import { extractBibEntries, type AiEditPresetId, type BibEntrySummary } from "./aiDiff";
@@ -51,6 +52,19 @@ const VisualEditor = lazy(() =>
 
 const AUTO_COMPILE_STORAGE_KEY = "paperforge.autoCompile";
 const THEME_STORAGE_KEY = "paperforge.theme";
+const ENGINE_STORAGE_KEY = "paperforge.engine";
+
+function loadEnginePref(): RequestedEngine {
+  try {
+    const stored = window.localStorage.getItem(ENGINE_STORAGE_KEY);
+    if (stored === "auto" || stored === "tectonic" || stored === "pdflatex" || stored === "xelatex" || stored === "lualatex") {
+      return stored;
+    }
+  } catch {
+    // Ignore localStorage failures in restricted environments
+  }
+  return "auto";
+}
 
 function loadThemePref(): "light" | "dark" {
   try {
@@ -202,6 +216,9 @@ export function App() {
   const [bibEntries, setBibEntries] = useState<BibEntrySummary[]>([]);
   const [exporting, setExporting] = useState(false);
   const [autoCompile, setAutoCompile] = useState<boolean>(loadAutoCompilePref);
+  const [engine, setEngine] = useState<RequestedEngine>(loadEnginePref);
+  const engineRef = useRef<RequestedEngine>(engine);
+  engineRef.current = engine;
   const [theme, setTheme] = useState<"light" | "dark">(loadThemePref);
   const [compileState, setCompileState] = useState<"idle" | "compiling" | "ok" | "error">("idle");
   const [lastCompileDurationMs, setLastCompileDurationMs] = useState<number | null>(null);
@@ -339,7 +356,7 @@ export function App() {
         const controller = new AbortController();
         compileAbortRef.current = controller;
         setStatusMsg(`Compiling ${targetEntry}...`);
-        return compileProject(targetEntry, controller.signal);
+        return compileProject(targetEntry, controller.signal, engineRef.current);
       },
       onStart: () => {
         setCompiling(true);
@@ -358,7 +375,8 @@ export function App() {
           setSynctexAvailable(res.synctexAvailable);
           setLastCompileDurationMs(res.durationMs);
           setCompileState("ok");
-          setStatusMsg(`Compiled in ${res.durationMs} ms`);
+          const engineTag = res.engine && res.engine !== "tectonic" ? ` (${res.engine})` : "";
+          setStatusMsg(`Compiled in ${res.durationMs} ms${engineTag}`);
         } else {
           const nextErrorCount = res.diagnostics.filter((d) => d.severity === "error").length;
           setDiagnostics(res.diagnostics);
@@ -387,6 +405,16 @@ export function App() {
     setAutoCompile(next);
     try {
       window.localStorage.setItem(AUTO_COMPILE_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore localStorage failures in restricted environments
+    }
+  }, []);
+
+  const handleChangeEngine = useCallback((next: RequestedEngine) => {
+    setEngine(next);
+    engineRef.current = next;
+    try {
+      window.localStorage.setItem(ENGINE_STORAGE_KEY, next);
     } catch {
       // Ignore localStorage failures in restricted environments
     }
@@ -442,16 +470,18 @@ export function App() {
         setProjectAssets(listing.assets ?? []);
         setEntryFile(listing.entryFile);
         const first = listing.entryFile || listing.files.find((f) => f === "main.tex") || listing.files[0];
+        const anyEngineReady =
+          h.tectonic.available || Boolean(h.engines && Object.values(h.engines).some((e) => e.available));
         if (first) {
-          if (h.tectonic.available && autoCompile && (listing.entryFile || first.endsWith(".tex"))) {
+          if (anyEngineReady && autoCompile && (listing.entryFile || first.endsWith(".tex"))) {
             pendingInitialCompileRef.current = true;
           }
           await loadFileIntoEditor(first, true);
         }
         setStatusMsg(
-          h.tectonic.available
+          anyEngineReady
             ? "Ready. Press Ctrl+S to save and compile."
-            : "Ready (tectonic not on PATH; editing & saving work locally)"
+            : "Ready (no LaTeX compiler on PATH; editing & saving work locally)"
         );
       } catch (err) {
         if (active) setStatusMsg(err instanceof Error ? err.message : "Failed to initialize");
@@ -832,6 +862,27 @@ export function App() {
             />
             <span>Auto-compile</span>
           </label>
+          <select
+            className="btn btn-secondary"
+            aria-label="LaTeX engine"
+            title="Select LaTeX compiler engine (Auto falls back from Tectonic to pdfLaTeX/XeLaTeX)"
+            value={engine}
+            onChange={(e) => handleChangeEngine(e.target.value as RequestedEngine)}
+          >
+            <option value="auto">Engine: Auto</option>
+            <option value="tectonic" disabled={health ? !health.tectonic.available : false}>
+              Tectonic{health && !health.tectonic.available ? " (missing)" : ""}
+            </option>
+            <option value="pdflatex" disabled={health?.engines ? !health.engines.pdflatex.available : false}>
+              pdfLaTeX{health?.engines && !health.engines.pdflatex.available ? " (missing)" : ""}
+            </option>
+            <option value="xelatex" disabled={health?.engines ? !health.engines.xelatex.available : false}>
+              XeLaTeX{health?.engines && !health.engines.xelatex.available ? " (missing)" : ""}
+            </option>
+            <option value="lualatex" disabled={health?.engines ? !health.engines.lualatex.available : false}>
+              LuaLaTeX{health?.engines && !health.engines.lualatex.available ? " (missing)" : ""}
+            </option>
+          </select>
           <span className={`pill ${health?.tectonic.available ? "pill-ok" : "pill-warn"}`}>
             {health?.tectonic.available ? "Tectonic Ready" : "Tectonic Missing"}
           </span>

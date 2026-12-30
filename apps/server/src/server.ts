@@ -9,7 +9,14 @@ import {
   replyToProjectComment,
   setProjectCommentResolved,
 } from "./comments.ts";
-import { compileLatexProject, exportDocxProject, probeBinary } from "./compiler.ts";
+import {
+  compileLatexProject,
+  exportDocxProject,
+  LATEX_ENGINES,
+  probeBinary,
+  probeEngines,
+  type RequestedEngine,
+} from "./compiler.ts";
 import {
   GitInputError,
   commitProjectChanges,
@@ -281,15 +288,16 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         }
 
         if (method === "GET" && pathname === "/api/health") {
-          const [tectonic, pandoc] = await Promise.all([
-            probeBinary("tectonic", tectonicBin),
+          const [engines, pandoc] = await Promise.all([
+            probeEngines(tectonicBin),
             probeBinary("pandoc", pandocBin),
           ]);
           sendJson(res, 200, {
             ok: true,
             projectRoot: state.projectRoot,
-            tectonic,
+            tectonic: engines.tectonic,
             pandoc,
+            engines,
           });
           return;
         }
@@ -517,6 +525,11 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         if (method === "POST" && pathname === "/api/compile") {
           checkSlidingRateLimit(heavyRequestTimestamps, heavyRateLimitPerMin);
           const body = await readJsonBody(req);
+          const requestedEngine = (body.engine ? String(body.engine) : "auto") as RequestedEngine;
+          if (requestedEngine !== "auto" && !(LATEX_ENGINES as readonly string[]).includes(requestedEngine)) {
+            sendJson(res, 400, { error: `Unsupported LaTeX engine: ${requestedEngine}` });
+            return;
+          }
           const files = await listProjectFiles(state.projectRoot);
           const defaultEntry = (await detectMainTex(state.projectRoot, files)) || "main.tex";
           const entry = String(body.entry || defaultEntry);
@@ -534,6 +547,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             result = await compileLatexProject({
               projectRoot: state.projectRoot,
               entryFile: entry,
+              engine: requestedEngine,
               tectonicBin,
               tectonicPrefixArgs,
               timeoutMs: options.compileTimeoutMs,
@@ -557,6 +571,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
             if (body.format === "json") {
               sendJson(res, 200, {
                 ok: true,
+                engine: result.engine,
                 durationMs: result.durationMs,
                 synctexAvailable: Boolean(state.lastSynctex),
                 diagnostics: result.diagnostics,
@@ -570,6 +585,7 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
               "Content-Type": "application/pdf",
               "Content-Length": String(result.pdf.length),
               "X-Compile-Duration-Ms": String(result.durationMs),
+              ...(result.engine ? { "X-PaperForge-Engine": result.engine } : {}),
               "X-SyncTeX-Available": synctexAvail,
               ...(encodedDiags.length <= 8192 ? { "X-Compile-Diagnostics": encodedDiags } : {}),
               "Cache-Control": "no-store",
