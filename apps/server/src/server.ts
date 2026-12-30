@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { appendBibEntry, resolveCitationQuery } from "./citations.ts";
 import {
   CommentInputError,
   addProjectComment,
@@ -784,6 +785,39 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
 
         if (method === "GET" && pathname === "/api/comments") {
           sendJson(res, 200, { comments: await loadProjectComments(state.projectRoot) });
+          return;
+        }
+
+        if (method === "GET" && pathname === "/api/citations/resolve") {
+          const query = (reqUrl.searchParams.get("q") || "").trim();
+          if (!query) {
+            sendJson(res, 400, { error: "Query parameter 'q' is required." });
+            return;
+          }
+          const results = await resolveCitationQuery(query);
+          sendJson(res, 200, { ok: true, results });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/citations/add") {
+          const body = await readJsonBody(req);
+          const key = String(body.key || "").trim();
+          const bibtex = String(body.bibtex || "").trim();
+          if (!key || !bibtex) {
+            sendJson(res, 400, { error: "Both 'key' and 'bibtex' are required." });
+            return;
+          }
+          const currentFiles = await listProjectFiles(state.projectRoot);
+          const defaultBib = currentFiles.find((f) => f.toLowerCase().endsWith(".bib")) || "references.bib";
+          const bibFile = String(body.bibFile || defaultBib).trim();
+          const outcome = await appendBibEntry({
+            projectRoot: state.projectRoot,
+            bibFile,
+            key,
+            bibtex,
+          });
+          const files = await listProjectFiles(state.projectRoot);
+          sendJson(res, 200, { ok: true, ...outcome, files });
           return;
         }
 

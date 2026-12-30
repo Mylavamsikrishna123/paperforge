@@ -30,6 +30,7 @@ import { loadAiSettings, saveAiSettings, type AiSettings } from "./aiProviders";
 import { CompileQueue } from "./compileQueue";
 import { AiEditModal } from "./components/AiEditModal";
 import { AiSettingsModal } from "./components/AiSettingsModal";
+import { CitationModal } from "./components/CitationModal";
 import { CommentsModal } from "./components/CommentsModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
@@ -192,6 +193,7 @@ export function App() {
   const [gitModalOpen, setGitModalOpen] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [commentsModalOpen, setCommentsModalOpen] = useState(false);
+  const [citationModalOpen, setCitationModalOpen] = useState(false);
   const [comments, setComments] = useState<ProjectComment[]>([]);
   const [collabModalOpen, setCollabModalOpen] = useState(false);
   const [collabConn, setCollabConn] = useState<YjsRoomConnection | null>(null);
@@ -892,6 +894,14 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
+            onClick={() => setCitationModalOpen(true)}
+            title="Lookup and insert citation from DOI, arXiv, or Zotero"
+          >
+            Cite
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
             title="Toggle light/dark theme"
@@ -1460,6 +1470,28 @@ export function App() {
           });
         }}
         onClose={() => setCommentsModalOpen(false)}
+      />
+
+      <CitationModal
+        open={citationModalOpen}
+        bibFiles={files.filter((f) => f.toLowerCase().endsWith(".bib"))}
+        onClose={() => setCitationModalOpen(false)}
+        onAdded={(res) => {
+          setFiles(res.files);
+          if (activeFile.endsWith(".tex")) {
+            const citeMacro = `\\cite{${res.key}}`;
+            const pos = editorSelection ? editorSelection.to : content.length;
+            setContent((prev) => `${prev.slice(0, pos)}${citeMacro}${prev.slice(pos)}`);
+          }
+          void readFile(res.bibFile)
+            .then((f) => setBibEntries(extractBibEntries([f.content])))
+            .catch(() => {});
+          setStatusMsg(
+            res.duplicate
+              ? `Citation ${res.key} already exists in ${res.bibFile}; inserted \\cite{${res.key}}.`
+              : `Added ${res.key} to ${res.bibFile} and inserted \\cite{${res.key}}.`
+          );
+        }}
       />
 
       <AiEditModal

@@ -550,6 +550,40 @@ export async function resolveCommentApi(id: string, resolved: boolean): Promise<
   return data.comments ?? [];
 }
 
+export interface CitationCandidate {
+  key: string;
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  doi?: string;
+  arxivId?: string;
+  source: "zotero" | "doi" | "arxiv" | "crossref";
+  bibtex: string;
+}
+
+export async function resolveCitationsApi(query: string): Promise<CitationCandidate[]> {
+  const res = await fetch(`/api/citations/resolve?q=${encodeURIComponent(query)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Citation lookup failed");
+  return Array.isArray(data.results) ? data.results : [];
+}
+
+export async function addCitationApi(input: {
+  key: string;
+  bibtex: string;
+  bibFile?: string;
+}): Promise<{ ok: boolean; added: boolean; duplicate: boolean; key: string; bibFile: string; files: string[] }> {
+  const res = await fetch("/api/citations/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Failed to add citation");
+  return data;
+}
+
 export async function deleteCommentApi(id: string): Promise<ProjectComment[]> {
   const res = await fetch(`/api/comments?id=${encodeURIComponent(id)}`, { method: "DELETE" });
   const data = await res.json().catch(() => ({}));
