@@ -91,8 +91,8 @@ export function DocxImportModal({ open, onClose, onApplied }: DocxImportModalPro
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Import Word Track Changes">
-      <div className="modal" style={{ maxWidth: 720 }}>
-        <h2>Import Word Track Changes (.docx → .tex)</h2>
+      <div className="modal-card" style={{ width: "min(720px, 92vw)" }}>
+        <h3>Import Word Track Changes (.docx → .tex)</h3>
         <p className="muted">
           Upload a reviewed <code>.docx</code> file. PaperForge aligns Word Track Changes (<code>w:ins</code>/<code>w:del</code>) to your LaTeX source without touching macros or citations.
         </p>

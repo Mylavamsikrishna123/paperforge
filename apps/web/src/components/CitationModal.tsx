@@ -58,19 +58,19 @@ export function CitationModal({ open, bibFiles, onClose, onAdded }: CitationModa
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add citation from DOI, arXiv, or Zotero">
-      <div className="modal" style={{ maxWidth: 680 }}>
-        <h2>Add Citation (Zotero / DOI / arXiv)</h2>
+      <div className="modal-card" style={{ width: "min(680px, 92vw)" }}>
+        <h3>Add Citation (Zotero / DOI / arXiv)</h3>
         <p className="muted">
           Paste a DOI (<code>10.1145/...</code>), arXiv ID/URL (<code>2301.07041</code>), or paper title. Also queries local Zotero Better BibTeX if running.
         </p>
-        <form onSubmit={handleSearch} style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <form onSubmit={handleSearch} style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
           <input
-            className="input"
+            className="folder-input"
             placeholder="DOI, arXiv ID/URL, or title..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             autoFocus
-            style={{ flex: 1 }}
+            style={{ flex: "1 1 200px", minWidth: 0 }}
           />
           <button type="submit" className="btn btn-primary" disabled={loading || !query.trim()}>
             {loading ? "Searching…" : "Lookup"}
@@ -82,10 +82,10 @@ export function CitationModal({ open, bibFiles, onClose, onAdded }: CitationModa
           </label>
           <select
             id="target-bib-select"
-            className="input"
+            className="folder-input"
             value={activeBibFile}
             onChange={(e) => setTargetBib(e.target.value)}
-            style={{ maxWidth: 240 }}
+            style={{ maxWidth: 240, width: "auto" }}
           >
             {(bibFiles.length > 0 ? bibFiles : ["references.bib"]).map((bf) => (
               <option key={bf} value={bf}>

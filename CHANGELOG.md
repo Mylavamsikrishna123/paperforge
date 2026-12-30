@@ -2,6 +2,20 @@
 
 All notable changes to PaperForge are documented in this file.
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Multi-engine `CompilerDriver`:** Added `pdflatex`, `xelatex`, and `lualatex` support alongside `tectonic` (all enforcing `--untrusted` / `-no-shell-escape`), `/api/health` engine probing, toolbar engine selector, and automatic `auto` fallback when `tectonic` fails on legacy `.cls`/package files.
+- **Zotero / DOI / arXiv / Crossref citation bridge:** Added `GET /api/citations/resolve`, `POST /api/citations/add`, and the **Cite** modal to look up papers via local Zotero Better BibTeX, DOI, arXiv ID, or Crossref search, append deduplicated BibTeX entries, and insert `\cite{key}`.
+- **Word Track Changes (`.docx` → `.tex`) diff importer:** Added `POST /api/import-docx` and the **Import .docx** review modal to parse Word `w:ins`/`w:del` and `comments.xml`, align edits by context while protecting LaTeX macros/citations, and apply selected hunks safely.
+- **Zero-nag first launch & CLI workspace arg:** Auto-compiles the detected entry `.tex` file on initial workspace open when a compiler is available, and supports `node scripts/start.mjs /path/to/paper` (`paperforge` bin).
+
+### Changed
+- **Above-the-fold README:** Reframed around the 60-second local-first Overleaf/Prism escape hatch with a comparison table against Overleaf and VS Code + Cursor.
+
+### Fixed
+- **Responsive modal styling:** Applied `.modal-card` and `min(..., 92vw)` sizing to `CitationModal` and `DocxImportModal` after `100x shots` visual verification.
+
 ## [0.2.3] - 2026-12-30
 
 ### Added
