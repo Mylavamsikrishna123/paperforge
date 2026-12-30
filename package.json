@@ -2,6 +2,9 @@
   "name": "paperforge",
   "version": "0.2.3",
   "private": true,
+  "bin": {
+    "paperforge": "./scripts/start.mjs"
+  },
   "workspaces": [
     "apps/server",
     "apps/web"

@@ -209,6 +209,7 @@ export function App() {
   const compileAbortRef = useRef<AbortController | null>(null);
   const entryOverrideRef = useRef<string | undefined>(undefined);
   const compileQueueRef = useRef<CompileQueue<CompileOutcome> | null>(null);
+  const pendingInitialCompileRef = useRef(false);
   const activeFileRef = useRef(activeFile);
   activeFileRef.current = activeFile;
   const savedContentRef = useRef(savedContent);
@@ -442,6 +443,9 @@ export function App() {
         setEntryFile(listing.entryFile);
         const first = listing.entryFile || listing.files.find((f) => f === "main.tex") || listing.files[0];
         if (first) {
+          if (h.tectonic.available && autoCompile && (listing.entryFile || first.endsWith(".tex"))) {
+            pendingInitialCompileRef.current = true;
+          }
           await loadFileIntoEditor(first, true);
         }
         setStatusMsg(
@@ -457,6 +461,12 @@ export function App() {
       active = false;
     };
   }, [loadFileIntoEditor]);
+
+  useEffect(() => {
+    if (!pendingInitialCompileRef.current || !activeFile) return;
+    pendingInitialCompileRef.current = false;
+    void runCompile();
+  }, [activeFile, runCompile]);
 
   const resetCompileState = useCallback(() => {
     compileQueueRef.current?.invalidatePending();
