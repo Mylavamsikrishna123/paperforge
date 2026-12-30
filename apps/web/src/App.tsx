@@ -32,6 +32,7 @@ import { AiEditModal } from "./components/AiEditModal";
 import { AiSettingsModal } from "./components/AiSettingsModal";
 import { CitationModal } from "./components/CitationModal";
 import { CommentsModal } from "./components/CommentsModal";
+import { DocxImportModal } from "./components/DocxImportModal";
 import { FileTree } from "./components/FileTree";
 import { GitModal } from "./components/GitModal";
 import { LatexEditor, type EditorSelectionInfo, type JumpTarget } from "./components/LatexEditor";
@@ -194,6 +195,7 @@ export function App() {
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [commentsModalOpen, setCommentsModalOpen] = useState(false);
   const [citationModalOpen, setCitationModalOpen] = useState(false);
+  const [docxImportModalOpen, setDocxImportModalOpen] = useState(false);
   const [comments, setComments] = useState<ProjectComment[]>([]);
   const [collabModalOpen, setCollabModalOpen] = useState(false);
   const [collabConn, setCollabConn] = useState<YjsRoomConnection | null>(null);
@@ -902,6 +904,14 @@ export function App() {
           <button
             type="button"
             className="btn btn-secondary"
+            onClick={() => setDocxImportModalOpen(true)}
+            title="Import Word Track Changes (.docx) as context-anchored LaTeX diffs"
+          >
+            Import .docx
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
             onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
             aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
             title="Toggle light/dark theme"
@@ -1491,6 +1501,17 @@ export function App() {
               ? `Citation ${res.key} already exists in ${res.bibFile}; inserted \\cite{${res.key}}.`
               : `Added ${res.key} to ${res.bibFile} and inserted \\cite{${res.key}}.`
           );
+        }}
+      />
+
+      <DocxImportModal
+        open={docxImportModalOpen}
+        onClose={() => setDocxImportModalOpen(false)}
+        onApplied={(updatedFiles, count) => {
+          if (activeFile && updatedFiles.includes(activeFile)) {
+            void loadFileIntoEditor(activeFile, true);
+          }
+          setStatusMsg(`Applied ${count} Word Track Change${count === 1 ? "" : "s"} to ${updatedFiles.join(", ")}.`);
         }}
       />
 

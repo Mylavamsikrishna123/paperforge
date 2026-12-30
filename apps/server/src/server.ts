@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { appendBibEntry, resolveCitationQuery } from "./citations.ts";
+import { analyzeDocxBuffer } from "./docxImport.ts";
 import {
   CommentInputError,
   addProjectComment,
@@ -656,6 +657,22 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
           const exportable = await listExportableFiles(state.projectRoot);
           const assets = exportable.filter((rel) => FIGURE_ASSET_EXTS.has(path.extname(rel).toLowerCase()));
           sendJson(res, 200, { ok: true, ...outcome, files, entryFile, assets });
+          return;
+        }
+
+        if (method === "POST" && pathname === "/api/import-docx") {
+          const rawDocx = await readRawBody(req, MAX_ZIP_BYTES);
+          const files = await listProjectFiles(state.projectRoot);
+          const texFiles = await Promise.all(
+            files
+              .filter((f) => f.toLowerCase().endsWith(".tex"))
+              .map(async (rel) => ({
+                path: rel,
+                content: await fs.readFile(await safeResolveInside(state.projectRoot, rel), "utf8"),
+              }))
+          );
+          const analysis = analyzeDocxBuffer(rawDocx, texFiles);
+          sendJson(res, 200, { ok: true, ...analysis });
           return;
         }
 

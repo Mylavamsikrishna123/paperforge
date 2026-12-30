@@ -584,6 +584,62 @@ export async function addCitationApi(input: {
   return data;
 }
 
+export interface DocxMatchedHunk {
+  id: string;
+  file: string;
+  line: number;
+  kind: "insert" | "delete" | "replace";
+  author: string;
+  date: string;
+  oldText: string;
+  newText: string;
+  startOffset: number;
+  endOffset: number;
+  contextPreview: string;
+}
+
+export interface DocxUnmatchedChange {
+  id: string;
+  kind: "insert" | "delete" | "replace";
+  author: string;
+  date: string;
+  oldText: string;
+  newText: string;
+  context: string;
+  reason: string;
+}
+
+export interface DocxComment {
+  id: string;
+  author: string;
+  date: string;
+  text: string;
+  anchorText: string;
+}
+
+export interface DocxImportAnalysis {
+  matched: DocxMatchedHunk[];
+  unmatched: DocxUnmatchedChange[];
+  comments: DocxComment[];
+}
+
+export async function importDocxDiffApi(file: Blob): Promise<DocxImportAnalysis> {
+  const res = await fetch("/api/import-docx", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    },
+    body: file,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Failed to import .docx (${res.status})`);
+  return {
+    matched: Array.isArray(data.matched) ? data.matched : [],
+    unmatched: Array.isArray(data.unmatched) ? data.unmatched : [],
+    comments: Array.isArray(data.comments) ? data.comments : [],
+  };
+}
+
 export async function deleteCommentApi(id: string): Promise<ProjectComment[]> {
   const res = await fetch(`/api/comments?id=${encodeURIComponent(id)}`, { method: "DELETE" });
   const data = await res.json().catch(() => ({}));
