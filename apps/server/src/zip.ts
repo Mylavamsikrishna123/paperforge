@@ -6,16 +6,33 @@ export interface ZipEntry {
 }
 
 export interface DecodeZipOptions {
+  maxCompressedBytes?: number;
   maxEntries?: number;
   maxTotalBytes?: number;
 }
 
-const DEFAULT_MAX_ENTRIES = 250;
-const DEFAULT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_MAX_COMPRESSED_BYTES = 25 * 1024 * 1024;
+export const DEFAULT_MAX_ENTRIES = 250;
+export const DEFAULT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 const LOCAL_FILE_SIG = 0x04034b50;
 const CENTRAL_DIR_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_LOCATOR_SIG = 0x07064b50;
 const WRAPPER_KEEP_DIRS = new Set(["sections", "chapters", "figures", "images", "img", "assets", "bib", "src", "styles"]);
+
+export function formatZipBytes(bytes: number): string {
+  const MB = 1024 * 1024;
+  const KB = 1024;
+  if (bytes >= MB) {
+    const mb = bytes / MB;
+    return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
+  }
+  if (bytes >= KB) {
+    const kb = bytes / KB;
+    return `${Number.isInteger(kb) ? kb : kb.toFixed(1)} KB`;
+  }
+  return `${bytes} bytes`;
+}
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -163,9 +180,15 @@ export function stripSharedWrapperDir(entries: ZipEntry[]): ZipEntry[] {
  * Decodes a PKZIP buffer safely, verifying CRC32 and enforcing entry-count, size, and path-safety limits.
  */
 export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEntry[] {
+  const maxCompressedBytes = options.maxCompressedBytes ?? DEFAULT_MAX_COMPRESSED_BYTES;
   const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
   const maxTotalBytes = options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES;
 
+  if (zipBuf.length > maxCompressedBytes) {
+    throw new ZipFormatError(
+      `This zip is ${formatZipBytes(zipBuf.length)} compressed; the limit is ${formatZipBytes(maxCompressedBytes)}.`
+    );
+  }
   if (zipBuf.length < 22) {
     throw new ZipFormatError("Archive is too small to be a valid ZIP file.");
   }
@@ -191,11 +214,17 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
   const cdSize = zipBuf.readUInt32LE(eocdOffset + 12);
   const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
 
-  if (diskNo !== 0 || cdDiskNo !== 0 || totalEntries === 0xffff || cdOffset === 0xffffffff) {
-    throw new ZipFormatError("Multi-disk and ZIP64 archives are not supported.");
+  const hasZip64Locator = eocdOffset >= 20 && zipBuf.readUInt32LE(eocdOffset - 20) === ZIP64_EOCD_LOCATOR_SIG;
+  if (hasZip64Locator || totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new ZipFormatError(
+      `ZIP64 archives are not supported. Re-create the archive as a standard ZIP (under ${formatZipBytes(maxCompressedBytes)} compressed and ${maxEntries} files).`
+    );
+  }
+  if (diskNo !== 0 || cdDiskNo !== 0) {
+    throw new ZipFormatError("Multi-disk ZIP archives are not supported. Upload a single standard ZIP file.");
   }
   if (totalEntries > maxEntries) {
-    throw new ZipFormatError(`ZIP contains ${totalEntries} entries (limit is ${maxEntries}).`);
+    throw new ZipFormatError(`This zip has ${totalEntries} files; the limit is ${maxEntries}.`);
   }
   if (cdOffset + cdSize > eocdOffset) {
     throw new ZipFormatError("Corrupted ZIP central directory bounds.");
@@ -227,8 +256,15 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
     const rawName = zipBuf.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
     cursor = headerEnd;
 
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
+      throw new ZipFormatError(
+        `ZIP64 archives are not supported (${rawName}). Re-create the archive as a standard ZIP (under ${formatZipBytes(maxCompressedBytes)} compressed and ${maxEntries} files).`
+      );
+    }
     if ((flags & 1) !== 0) {
-      throw new ZipFormatError(`Encrypted ZIP entries are not supported (${rawName}).`);
+      throw new ZipFormatError(
+        `Encrypted (password-protected) ZIP archives are not supported (${rawName}). Remove the password and upload an unencrypted ZIP.`
+      );
     }
     if (rawName.endsWith("/")) continue;
 
@@ -245,7 +281,25 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
     seenPaths.add(pathKey);
 
     if (totalBytes + uncompressedSize > maxTotalBytes) {
-      throw new ZipFormatError(`ZIP uncompressed size exceeds limit (${maxTotalBytes} bytes).`);
+      let declaredTotal = totalBytes + uncompressedSize;
+      let scan = cursor;
+      for (let rest = idx + 1; rest < totalEntries; rest++) {
+        if (scan + 46 > eocdOffset || zipBuf.readUInt32LE(scan) !== CENTRAL_DIR_SIG) break;
+        const restSize = zipBuf.readUInt32LE(scan + 24);
+        const restNameLen = zipBuf.readUInt16LE(scan + 28);
+        const restExtraLen = zipBuf.readUInt16LE(scan + 30);
+        const restCommentLen = zipBuf.readUInt16LE(scan + 32);
+        const restEnd = scan + 46 + restNameLen + restExtraLen + restCommentLen;
+        if (restEnd > eocdOffset) break;
+        const restName = zipBuf.subarray(scan + 46, scan + 46 + restNameLen).toString("utf8");
+        scan = restEnd;
+        if (!restName.endsWith("/") && restSize !== 0xffffffff) {
+          declaredTotal += restSize;
+        }
+      }
+      throw new ZipFormatError(
+        `This zip is ${formatZipBytes(declaredTotal)} uncompressed; the limit is ${formatZipBytes(maxTotalBytes)}.`
+      );
     }
 
     if (localOffset + 30 > zipBuf.length || zipBuf.readUInt32LE(localOffset) !== LOCAL_FILE_SIG) {
@@ -264,7 +318,17 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
     if (method === 0) {
       data = Buffer.from(compressedSlice);
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: maxTotalBytes - totalBytes });
+      try {
+        data = zlib.inflateRawSync(compressedSlice, { maxOutputLength: maxTotalBytes - totalBytes });
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code === "ERR_BUFFER_TOO_LARGE" || err instanceof RangeError) {
+          throw new ZipFormatError(
+            `This zip expands beyond the ${formatZipBytes(maxTotalBytes)} uncompressed limit (while reading ${cleanName}).`
+          );
+        }
+        throw err;
+      }
     } else {
       throw new ZipFormatError(`Unsupported compression method ${method} for ${cleanName}.`);
     }
@@ -274,7 +338,9 @@ export function decodeZip(zipBuf: Buffer, options: DecodeZipOptions = {}): ZipEn
     }
     totalBytes += data.length;
     if (totalBytes > maxTotalBytes) {
-      throw new ZipFormatError(`ZIP uncompressed size exceeds limit (${maxTotalBytes} bytes).`);
+      throw new ZipFormatError(
+        `This zip is ${formatZipBytes(totalBytes)} uncompressed; the limit is ${formatZipBytes(maxTotalBytes)}.`
+      );
     }
     out.push({ name: cleanName, data });
   }
