@@ -401,6 +401,93 @@ test("ZIP codec rejects path traversal and corrupted archives", () => {
   assert.throws(() => decodeZip(valid), ZipFormatError);
 });
 
+test("ZIP codec and import-zip report specific messages for size, count, encrypted, and ZIP64 limits", async () => {
+  // 1. Entry count limit (with actual count and limit)
+  const manyFiles = encodeZip(
+    Array.from({ length: 5 }, (_, i) => ({ name: `f${i}.tex`, data: Buffer.from("x") }))
+  );
+  assert.throws(
+    () => decodeZip(manyFiles, { maxEntries: 3 }),
+    (err: unknown) => err instanceof ZipFormatError && /This zip has 5 files; the limit is 3\./.test(err.message)
+  );
+  const overDefaultEntries = encodeZip(
+    Array.from({ length: 251 }, (_, i) => ({ name: `f${i}.tex`, data: Buffer.from("x") }))
+  );
+  assert.throws(
+    () => decodeZip(overDefaultEntries),
+    (err: unknown) => err instanceof ZipFormatError && /This zip has 251 files; the limit is 250\./.test(err.message)
+  );
+
+  // 2. Uncompressed size limit (declared total and deflate expansion guard)
+  const uncompressedArchive = encodeZip([
+    { name: "a.tex", data: Buffer.alloc(600, 0x61) },
+    { name: "b.tex", data: Buffer.alloc(600, 0x62) },
+  ]);
+  assert.throws(
+    () => decodeZip(uncompressedArchive, { maxTotalBytes: 1024 }),
+    (err: unknown) =>
+      err instanceof ZipFormatError && /This zip is 1\.2 KB uncompressed; the limit is 1 KB\./.test(err.message)
+  );
+
+  // Spoof declared uncompressed size in central directory to exercise inflateRawSync maxOutputLength
+  const bombArchive = encodeZip([{ name: "bomb.tex", data: Buffer.alloc(4096, 0x41) }]);
+  const cdPos = bombArchive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert(cdPos >= 0);
+  bombArchive.writeUInt32LE(10, cdPos + 24);
+  assert.throws(
+    () => decodeZip(bombArchive, { maxTotalBytes: 512 }),
+    (err: unknown) =>
+      err instanceof ZipFormatError && /expands beyond the 512 bytes uncompressed limit.*bomb\.tex/i.test(err.message)
+  );
+
+  // 3. Compressed size limit (decodeZip and HTTP 413 endpoint)
+  const sampleZip = encodeZip([{ name: "paper.tex", data: Buffer.from("hello world", "utf8") }]);
+  assert.throws(
+    () => decodeZip(sampleZip, { maxCompressedBytes: 64 }),
+    (err: unknown) =>
+      err instanceof ZipFormatError &&
+      new RegExp(`This zip is ${sampleZip.length} bytes compressed; the limit is 64 bytes\\.`).test(err.message)
+  );
+
+  const ws = await fs.mkdtemp(path.join(os.tmpdir(), "pf-zip-limits-"));
+  try {
+    await ensureStarterProject(ws);
+    await withServer({ projectRoot: ws, maxZipBytes: 64 }, async (base) => {
+      const res = await fetch(`${base}/api/project/import-zip`, {
+        method: "POST",
+        headers: { "Content-Type": "application/zip" },
+        body: new Uint8Array(sampleZip),
+      });
+      assert.equal(res.status, 413);
+      const body = (await res.json()) as { error: string };
+      assert.match(body.error, new RegExp(`This zip is ${sampleZip.length} bytes compressed; the limit is 64 bytes\\.`));
+    });
+  } finally {
+    await fs.rm(ws, { recursive: true, force: true });
+  }
+
+  // 4. Encrypted archive (central directory general purpose bit 0 set)
+  const encryptedZip = encodeZip([{ name: "secret.tex", data: Buffer.from("top secret", "utf8") }]);
+  const encCdPos = encryptedZip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  assert(encCdPos >= 0);
+  encryptedZip.writeUInt16LE(encryptedZip.readUInt16LE(encCdPos + 8) | 0x0001, encCdPos + 8);
+  assert.throws(
+    () => decodeZip(encryptedZip),
+    (err: unknown) =>
+      err instanceof ZipFormatError && /Encrypted \(password-protected\) ZIP archives are not supported \(secret\.tex\)/.test(err.message)
+  );
+
+  // 5. ZIP64 archive (EOCD 0xffff sentinel)
+  const zip64 = encodeZip([{ name: "main.tex", data: Buffer.from("hi", "utf8") }]);
+  const eocdPos = zip64.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert(eocdPos >= 0);
+  zip64.writeUInt16LE(0xffff, eocdPos + 10);
+  assert.throws(
+    () => decodeZip(zip64),
+    (err: unknown) => err instanceof ZipFormatError && /ZIP64 archives are not supported/i.test(err.message)
+  );
+});
+
 test("ZIP codec compares normalized paths case-insensitively, not just basenames", () => {
   const file = (name: string) => ({ name, data: Buffer.from("text") });
   const duplicate = encodeZip([file("Sections/Intro.tex"), file("sections/./intro.tex")]);

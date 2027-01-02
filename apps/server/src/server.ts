@@ -36,7 +36,7 @@ import {
 import { PathSecurityError, isLoopbackRequest, isPathInsideRoot, safeResolveInside } from "./security.ts";
 import { forwardSyncLookup, reverseSyncLookup, type SyncTexIndex } from "./synctex.ts";
 import { TEMPLATE_CATALOG, applyStarterTemplate } from "./templates.ts";
-import { ZipFormatError, decodeZip, encodeZip } from "./zip.ts";
+import { ZipFormatError, decodeZip, encodeZip, formatZipBytes } from "./zip.ts";
 
 const MAX_JSON_BYTES = 5 * 1024 * 1024;
 const MAX_ASSET_BYTES = 10 * 1024 * 1024;
@@ -185,14 +185,30 @@ async function clearWorkspaceForImport(rootDir: string): Promise<void> {
   }
 }
 
-async function readRawBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
+async function readRawBody(
+  req: http.IncomingMessage,
+  maxBytes: number,
+  formatLimitError?: (actualBytes: number, limitBytes: number, exact: boolean) => string
+): Promise<Buffer> {
+  const rawContentLength = req.headers["content-length"];
+  const declaredBytes =
+    typeof rawContentLength === "string" && /^\d+$/.test(rawContentLength.trim())
+      ? Number.parseInt(rawContentLength.trim(), 10)
+      : null;
+  if (declaredBytes !== null && declaredBytes > maxBytes) {
+    throw new BodyLimitError(
+      formatLimitError ? formatLimitError(declaredBytes, maxBytes, true) : `Request exceeds ${maxBytes} bytes`
+    );
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
     if (total > maxBytes) {
-      throw new BodyLimitError(`Request exceeds ${maxBytes} bytes`);
+      throw new BodyLimitError(
+        formatLimitError ? formatLimitError(total, maxBytes, false) : `Request exceeds ${maxBytes} bytes`
+      );
     }
     chunks.push(buf);
   }
@@ -259,6 +275,7 @@ export interface PaperForgeServerOptions {
   compileTimeoutMs?: number;
   allowedOpenRoots?: string[];
   heavyRateLimitPerMin?: number;
+  maxZipBytes?: number;
 }
 
 export function createPaperForgeServer(options: PaperForgeServerOptions): http.Server {
@@ -495,8 +512,13 @@ export function createPaperForgeServer(options: PaperForgeServerOptions): http.S
         }
 
         if (method === "POST" && pathname === "/api/project/import-zip") {
-          const rawZip = await readRawBody(req, MAX_ZIP_BYTES);
-          const entries = decodeZip(rawZip);
+          const maxZipBytes = options.maxZipBytes ?? MAX_ZIP_BYTES;
+          const rawZip = await readRawBody(req, maxZipBytes, (actual, limit, exact) =>
+            exact
+              ? `This zip is ${formatZipBytes(actual)} compressed; the limit is ${formatZipBytes(limit)}.`
+              : `This zip is at least ${formatZipBytes(actual)} compressed; the limit is ${formatZipBytes(limit)}.`
+          );
+          const entries = decodeZip(rawZip, { maxCompressedBytes: maxZipBytes });
           if (entries.length === 0) {
             sendJson(res, 400, { error: "ZIP archive contains no importable files." });
             return;
